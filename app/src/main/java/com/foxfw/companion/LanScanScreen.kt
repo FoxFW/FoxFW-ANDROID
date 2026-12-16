@@ -143,7 +143,7 @@ private fun MBtnL(text: String, accent: Boolean = false, enabled: Boolean = true
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp))
             .background(if (!enabled) Fox.surface2.copy(alpha = 0.4f) else if (accent) Fox.amberDim else Fox.surface2)
-            .border(1.dp, if (accent && enabled) Fox.amber else Fox.line, RoundedCornerShape(11.dp))
+            .border(1.dp, if (accent && enabled) Fox.violet else Fox.line, RoundedCornerShape(11.dp))
             .clickable(enabled = enabled) { onClick() }.padding(vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = if (!enabled) Fox.faint else if (accent) Fox.amber else Fox.fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }

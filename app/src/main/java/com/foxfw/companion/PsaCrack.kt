@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * PSA (Peugeot / Citroen / Opel / Vauxhall / DS) TEA brute-force — the GPU
- * companion's crack core (pp_psa_bf.py) ported to pure Kotlin so the phone can
+ * companion's PSA crack core ported to pure Kotlin so the phone can
  * serve FoxFW's on-device "PSA decrypt" offload over BLE.
  *
  * The firmware hands us the TEA ciphertext words (w0, w1); we scan two 2^24
@@ -31,7 +31,7 @@ object PsaCrack {
     /** ok=false means exhausted both windows (or cancelled) with no hit. */
     data class Result(val ok: Boolean, val counter: Int, val dv0: Int, val dv1: Int)
 
-    // ---- TEA primitives (match pp_psa_bf.build_schedule / tea_decrypt) ----
+    // ---- TEA primitives (build_schedule / tea_decrypt) ----
 
     private fun buildSchedule(key: IntArray, s0: IntArray, s1: IntArray) {
         for (i in 0 until ROUNDS) {

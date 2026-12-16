@@ -136,6 +136,7 @@ fun FileManagerScreen(onClose: () -> Unit) {
             runCatching { f.writeBytes(b) }
                 .onSuccess { status = "✓ Saved ${e.name} (${humanSize(b.size.toLong())}) → ${f.absolutePath}" }
                 .onFailure { status = "✗ Couldn't save ${e.name} on the phone." }
+            FoxSaver.mirror(ctx, f, "sd_pull")
         }
     }
 

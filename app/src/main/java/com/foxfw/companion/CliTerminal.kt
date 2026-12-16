@@ -122,7 +122,7 @@ private fun TermBtn(text: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.clip(RoundedCornerShape(11.dp))
             .background(if (enabled) Fox.amberDim else Fox.surface2)
-            .border(1.dp, if (enabled) Fox.amber else Fox.line, RoundedCornerShape(11.dp))
+            .border(1.dp, if (enabled) Fox.violet else Fox.line, RoundedCornerShape(11.dp))
             .clickable(enabled = enabled) { onClick() }
             .padding(vertical = 11.dp, horizontal = 14.dp),
         contentAlignment = Alignment.Center,

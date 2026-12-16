@@ -122,6 +122,7 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
     // (in case detection is slow) but cleared the instant a result lands. rxDetectKick re-arms it on refresh.
     var rxDetecting by remember { mutableStateOf(false) }
     var rxDetectKick by remember { mutableIntStateOf(0) }
+    var rxRefreshing by remember { mutableStateOf(false) }   // #356: busy-guard so spam-clicking the receiver refresh is ignored
     val deviceDetail = remember { mutableStateListOf<Pair<String, String>>() }
     val powerDetail = remember { mutableStateListOf<Pair<String, String>>() }
     val rxStatus = CompanionCache.rx
@@ -140,15 +141,35 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
         } else null
     }
     suspend fun loadRx() {
+        // #356: one WELCOME launch (welcome.txt) refreshes receiver status + device + power + counts
+        // together — a single companion launch. Falls back to the lightweight RXSTATUS on firmware that
+        // doesn't know the channel.
+        val one = runCatching { cli.deviceInfoOneShot() }.getOrNull()
+        if (one != null && one.deviceDetail.isNotEmpty()) {
+            CompanionCache.rx = one.rx
+            if (CompanionCache.protocols == null) CompanionCache.protocols = one.rx.protocols
+            deviceDetail.clear(); deviceDetail.addAll(one.deviceDetail)
+            if (one.powerDetail.isNotEmpty()) { powerDetail.clear(); powerDetail.addAll(one.powerDetail) }
+            one.subs?.let { CompanionCache.savedSubs = it }
+            one.wallpapers?.let { CompanionCache.wallpapers = it }
+            return
+        }
         val s2 = runCatching { cli.receiverStatus() }.getOrNull()
         if (s2 != null) { CompanionCache.rx = s2; if (CompanionCache.protocols == null) CompanionCache.protocols = s2.protocols }
     }
-    // Receiver-card refresh icon: spin 1s + re-read the receiver status.
+    // Receiver-card refresh icon: the ONLY forced ESP32 recheck. Single click = full deep probe.
     val refreshRx: () -> Unit = {
-        CompanionCache.espDetect = null; rxDetectKick++   // synchronous null so the Detecting window re-arms
-        scope.launch { refreshRot.snapTo(0f); refreshRot.animateTo(360f, tween(1000)) }
-        // Re-read RXSTATUS then re-run the full ESP32 identity probe (sequential: one daemon at a time).
-        scope.launch { loadRx(); CompanionCache.espDetect = classifyEspRelay() }
+        // #356: busy-guard — ignore taps while a probe is already running, so spam-clicking to "hurry it
+        // up" can't pile up launches (which would only slow it down).
+        if (!rxRefreshing) {
+            rxRefreshing = true
+            CompanionCache.espDetect = null; rxDetectKick++   // synchronous null so the Detecting window re-arms
+            scope.launch { refreshRot.snapTo(0f); refreshRot.animateTo(360f, tween(1000)) }
+            scope.launch {
+                try { loadRx(); CompanionCache.espDetect = classifyEspRelay() }
+                finally { rxRefreshing = false }
+            }
+        }
     }
     // Pull-to-refresh: re-fetch everything and replay the count-up, as if we'd just connected (~1.5s).
     // Hard-capped at 15s so a wedged Flipper daemon can't leave the spinner turning forever — on timeout
@@ -161,7 +182,7 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
                 kotlinx.coroutines.withTimeout(15_000) {
                     CompanionCache.rx = null
                     loadRx(); loadBattery()
-                    CompanionCache.espDetect = classifyEspRelay()
+                    CompanionCache.espDetect = mapEspVerdict(CompanionCache.rx?.esp32)
                 }
             } catch (_: Throwable) {
                 // timed out or failed — fall through and clear the spinner
@@ -173,27 +194,63 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
         }
     }
     LaunchedEffect(connected) {
-        captures = ctx.getExternalFilesDir(null)?.listFiles { f -> f.name.endsWith(".sub", true) }?.size ?: 0
         loadBattery()
+        // "Saved .sub" = .sub files under /ext/subghz (recursive). Show the last-known count instantly;
+        // #356: prefer the welcome.txt count (set by the primer) and only walk the SD directly if welcome
+        // never landed (deviceDetail is its signal) or carried no count.
+        captures = CompanionCache.savedSubs ?: 0
+        if (connected) {
+            var waited = 0
+            while (CompanionCache.deviceDetail == null && waited < 6000) { kotlinx.coroutines.delay(150); waited += 150 }
+            if (CompanionCache.deviceDetail == null || CompanionCache.savedSubs == null) {
+                CompanionCache.savedSubs = countFlipperSubs()
+            }
+            captures = CompanionCache.savedSubs ?: 0
+        }
     }
     // Drives the receiver "Detecting…" copy: starts whenever a probe is armed (connect / refresh) with the
     // detection still unknown, waits for the result, then holds a 5s floor so the word doesn't flicker past.
     LaunchedEffect(rxDetectKick, connected) {
         if (!connected || CompanionCache.espDetect != null) { rxDetecting = false; return@LaunchedEffect }
         rxDetecting = true
-        val t0 = System.currentTimeMillis()
+        // #351: clear as soon as a verdict lands — the fast firmware verdict (mapEspVerdict) no longer
+        // needs the old 5s anti-flicker floor; the DEVINFO wait itself keeps "Detecting…" on screen.
         while (CompanionCache.espDetect == null) kotlinx.coroutines.delay(100)
-        val remain = 5000 - (System.currentTimeMillis() - t0)
-        if (remain > 0) kotlinx.coroutines.delay(remain)
         rxDetecting = false
     }
     // Pre-load the full DEVICE + POWER/BATTERY info on connect so it's ready the instant the user expands it.
+    // #329: one DEVINFO companion call returns device_info + power + receiver status together (a single
+    // companion launch = one loader-wheel instead of two RPC round-trips plus a separate RXSTATUS). Falls
+    // back to the per-call RPC path on older firmware that doesn't know the channel.
     LaunchedEffect(connected) {
         if (connected) {
-            val d = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { (FlipperTransport.active ?: fle).deviceInfo() }
-            val p = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { (FlipperTransport.active ?: fle).powerInfo() }
-            deviceDetail.clear(); d?.let { deviceDetail.addAll(it) }
-            powerDetail.clear(); p?.let { powerDetail.addAll(it) }
+            // #351: the session primer (MainActivity) fills the device/power/receiver cache from ONE
+            // DEVINFO launch. Read it here rather than firing our own — wait briefly for the primer,
+            // then fall back to a direct one-shot / RPC only if the cache never filled (older firmware).
+            var waited = 0
+            while (CompanionCache.deviceDetail == null && waited < 6000) { kotlinx.coroutines.delay(150); waited += 150 }
+            val cached = CompanionCache.deviceDetail
+            if (cached != null) {
+                deviceDetail.clear(); deviceDetail.addAll(cached)
+                CompanionCache.powerDetail?.let { powerDetail.clear(); powerDetail.addAll(it) }
+            } else {
+                val one = runCatching { cli.deviceInfoOneShot() }.getOrNull()
+                if (one != null && one.deviceDetail.isNotEmpty()) {
+                    deviceDetail.clear(); deviceDetail.addAll(one.deviceDetail)
+                    powerDetail.clear(); powerDetail.addAll(one.powerDetail)
+                    if (CompanionCache.rx == null) CompanionCache.rx = one.rx
+                    if (CompanionCache.protocols == null) CompanionCache.protocols = one.rx.protocols
+                    one.subs?.let { CompanionCache.savedSubs = it }
+                    one.wallpapers?.let { CompanionCache.wallpapers = it }
+                    CompanionCache.powerDetail = one.powerDetail
+                    CompanionCache.deviceDetail = one.deviceDetail
+                } else {
+                    val d = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { (FlipperTransport.active ?: fle).deviceInfo() }
+                    val p = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { (FlipperTransport.active ?: fle).powerInfo() }
+                    deviceDetail.clear(); d?.let { deviceDetail.addAll(it) }
+                    powerDetail.clear(); p?.let { powerDetail.addAll(it) }
+                }
+            }
         } else { deviceDetail.clear(); powerDetail.clear(); showDeviceInfo = false }
     }
     // Firmware update availability, full ESP32 identity + wallpaper count for the DEVICE tiles.
@@ -208,17 +265,21 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
                 var waited = 0
                 while (CompanionCache.rx == null && waited < 7000) { kotlinx.coroutines.delay(200); waited += 200 }
                 kotlinx.coroutines.delay(300)
-                // Full tri-state ESP32 identity — the same probe logic the ESP32 page uses (FOX / NON-FOX /
-                // ERROR), not the firmware's short RXSTATUS check which was misreading Fox boards.
-                if (CompanionCache.espDetect == null) CompanionCache.espDetect = classifyEspRelay()
+                // #351: fill the External Receiver tile fast from the one-shot's firmware verdict
+                // (rx.esp32) — no extra probe, so the tile settles as soon as DEVINFO returns. If the
+                // verdict is wrong (e.g. a slow Fox board read as none), tapping the receiver refresh
+                // icon a second time within 10s runs the deep probe.
+                if (CompanionCache.espDetect == null) CompanionCache.espDetect = mapEspVerdict(CompanionCache.rx?.esp32)
                 if (CompanionCache.wallpapers == null) {
                     val wp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FlipperTransport.active?.storageList("/ext/wallpapers") }
                     if (wp != null) CompanionCache.wallpapers = wp.count { !it.isDir && it.name.endsWith(".xbm", true) }
                 }
             }
             if (CompanionCache.fwInstallDate == null) {
-                // Firmware build/install date from the core device_info RPC (e.g. firmware_build_date).
-                val info = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { (FlipperTransport.active ?: fle).deviceInfo() }
+                // #356: install-date (firmware_build_date) is already in the one-shot's device_info — read
+                // it from the cache; only fall back to a dedicated device_info RPC if the cache never landed.
+                val info = CompanionCache.deviceDetail
+                    ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { (FlipperTransport.active ?: fle).deviceInfo() }
                 CompanionCache.fwInstallDate = info?.firstOrNull { it.first.contains("build_date", true) || it.first.endsWith("_date", true) }?.second
             }
         }
@@ -418,6 +479,16 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
 
 /** DEVICE-page ESP32 identity probe — the ESP32 page's exact tri-state logic (never guess Marauder from
  *  a bad/no reply), run as a one-shot over the Flipper relay. FOX / NONFOX / ERROR, or PENDING on silence. */
+// #351: resolve the ESP32 identity from the DEVINFO one-shot's firmware verdict (rx.esp32) where it is
+// safe. A positive "fox" is a confirmed Fox banner (no false positives) -> trust it, zero probe launches.
+// "none"/"notfox"/"wait" can be a slow Fox board the firmware's short probe missed, so fall back to the
+// robust multi-timeout Android probe (classifyEspRelay) in those cases only.
+private fun mapEspVerdict(esp: String?): EspDetect = when (esp) {
+    "fox" -> { CompanionCache.espFwName = "FoxFW"; EspDetect.FOX }
+    "notfox" -> { CompanionCache.espFwName = null; EspDetect.NONFOX }
+    else -> { CompanionCache.espFwName = null; EspDetect.PENDING }   // "none"/"wait" -> nothing detected
+}
+
 private suspend fun classifyEspRelay(): EspDetect {
     val cli = FlipperCli()
     suspend fun probe(cmd: String, ms: Int): String =
@@ -461,7 +532,7 @@ private val decodeFreqs = listOf(
 // 433.777 = Chacon 84181, 433.905 = Meiantech/Atlantics/Aidebao (from the PandwaRF remote library).
 private val DEFAULT_FREQ_IDX = 16   // 433.92
 // (label, fox_subghz_io preset index): 0=AM270 1=AM650 2=FM238 3=FM476
-private val decodeMods = listOf("AM650" to 1, "AM270" to 0, "FM238" to 2, "FM476" to 3)
+private val decodeMods = FoxPresets.ALL.map { it.label to it.idx }   // full modulation list incl. setting_user customs (#258)
 private val decodeDevNames = listOf("Int" to 0, "Ext" to 1, "Auto" to 2)
 
 /** Hand a RAW .sub (captured or opened on the Decode page) straight into the SubGHz Trimmer. */
@@ -477,6 +548,19 @@ object DecodeState {
     var devIdx = 2
     // Live-capture window length in seconds (1–30), persisted across app launches.
     var captureSecs = 4
+
+    /** Current capture settings resolved to [freqHz, dev, ms, preset] for the background listener (#250). */
+    fun captureParams(): IntArray {
+        val freqHz = decodeFreqs.getOrElse(freqIdx) { decodeFreqs[DEFAULT_FREQ_IDX] }.second
+        val preset = decodeMods.getOrElse(modIdx) { decodeMods[0] }.second
+        val dev = decodeDevNames.getOrElse(devIdx) { decodeDevNames[2] }.second
+        val ms = captureSecs.coerceIn(1, 30) * 1000
+        return intArrayOf(freqHz, dev, ms, preset)
+    }
+
+    /** Custom CC1101 register blob for the selected modulation (null for a standard preset); the
+     *  background RXCONT stream writes it to the FAP's preset.bin before launching (#258). */
+    fun currentCustom(): ByteArray? = FoxPresets.byPos(modIdx).custom
     private const val PREFS = "fox_decode"
     private const val KEY_SECS = "capture_secs"
     fun loadDuration(ctx: android.content.Context) {
@@ -518,7 +602,11 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
     var stopping by remember { mutableStateOf(false) }
     var captureJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf(if (ArkeEngine.available) "Engine ready · capture a fob via the Flipper" else "decode engine loading…") }
+    var status by remember { mutableStateOf(if (FobEngine.available) "" else "decode engine loading…") }
+    var connected by remember { mutableStateOf(FlipperRf.connected) }
+    androidx.compose.runtime.LaunchedEffect("fox_conn_poll") {
+        while (true) { connected = FlipperRf.connected; kotlinx.coroutines.delay(1000) }
+    }
     var capturedSub by remember { mutableStateOf(DecodeState.sub ?: DecodeFeed.items.firstOrNull()?.subText?.ifEmpty { null }) }
     var capName by remember { mutableStateOf(DecodeState.name) }
     // Open-from-Flipper picker: browse /ext/subghz for .sub files.
@@ -529,6 +617,7 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
     val captureProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     var rxStarting by remember { mutableStateOf(false) }   // FAP booting, before the record window
     var undecodedRaw by remember { mutableStateOf(false) }
+    var saveNameFor by remember { mutableStateOf<String?>(null) }   // "phone" | "flipper" when the name-before-save dialog is open (#265)
     var rawLogged by remember { mutableStateOf(false) }
     val items = DecodeFeed.items
 
@@ -538,13 +627,14 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
         DecodeState.freqIdx = freqIdx; DecodeState.modIdx = modIdx; DecodeState.devIdx = devIdx
     }
 
-    fun tryDecode(sub: String, source: String) {
+    fun tryDecode(sub: String, source: String, addRawOnFail: Boolean = false) {
         scope.launch {
-            val (frames, err) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { ArkeEngine.decode(sub) }
+            val (frames, err) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { FobEngine.decode(sub) }
             when {
+                err == null && frames.isNotEmpty() -> { DecodeFeed.add(frames, sub); status = "Decoded ${frames.size} frame(s) · ${frames.first().make}"; undecodedRaw = false }
+                addRawOnFail -> { DecodeFeed.addRaw(sub); status = "Added to decoded list."; undecodedRaw = false }
                 err != null -> { status = "decode error: $err"; undecodedRaw = true; rawLogged = false }
-                frames.isEmpty() -> { status = "No known protocol in $source — save the RAW below, or open it in the Trimmer."; undecodedRaw = true; rawLogged = false }
-                else -> { DecodeFeed.add(frames, sub); status = "Decoded ${frames.size} frame(s) · ${frames.first().make}"; undecodedRaw = false }
+                else -> { status = "No known protocol in $source — save the RAW below, or open it in the Trimmer."; undecodedRaw = true; rawLogged = false }
             }
         }
     }
@@ -570,7 +660,7 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
             // The fill starts only once the FAP says recording is live (onStarted), so it lines up
             // with the real record window instead of the FAP-boot lag.
             val sub = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                FlipperRf.rx(fHz, dev, capMs, preset, onStarted = {
+                FlipperRf.rx(fHz, dev, capMs, preset, custom = FoxPresets.byPos(modIdx).custom, onStarted = {
                     scope.launch {
                         rxStarting = false
                         status = "Recording ${capSecs}s on $fLabel MHz $modLabel… press the fob now."
@@ -584,6 +674,18 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
             capturedSub = sub; capName = "capture_${fLabel.replace('.', '_')}"
             busy = false
             tryDecode(sub, "the capture — try again, fob closer")
+        }
+    }
+
+    // A capture notification tapped in the shade asks to load that capture here (by its DecodeFeed tMs).
+    androidx.compose.runtime.LaunchedEffect(CaptureNav.loadSubTs) {
+        val ts = CaptureNav.loadSubTs
+        if (ts != 0L) {
+            // Open that capture's fob d-pad directly from the already-decoded feed item. Do NOT
+            // re-decode here: tryDecode -> DecodeFeed.add -> CaptureAlerts.onCapture would spawn a
+            // fresh capture notification on every tap (the "it went up to 8 entries" corruption).
+            DecodeFeed.items.firstOrNull { it.tMs == ts }?.let { item -> openFob = item }
+            CaptureNav.loadSubTs = 0L
         }
     }
 
@@ -605,21 +707,21 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
             }.getOrNull() ?: "opened.sub"
             capturedSub = text; capName = name.removeSuffix(".sub")
             status = "Opened $name."
-            tryDecode(text, name)
+            tryDecode(text, name, addRawOnFail = true)
         }
     }
 
-    fun saveRawPhone() {
+    fun saveRawPhone(name: String) {
         val sub = capturedSub ?: return
         scope.launch {
             val msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                pushToDownloads(ctx, "${capName}.sub", sub.toByteArray())
+                pushToDownloads(ctx, "${name}.sub", sub.toByteArray())
             }
             status = msg
             if (undecodedRaw) logUnknownRaw(sub)
         }
     }
-    fun saveRawFlipper() {
+    fun saveRawFlipper(name: String) {
         val sub = capturedSub ?: return
         if (!FlipperRf.connected) { status = "Connect the Flipper first."; return }
         scope.launch {
@@ -627,7 +729,7 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
             val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val t = FlipperTransport.active ?: return@withContext false
                 t.storageMkdir("/ext/subghz")
-                var file = "${capName}.sub"; var n = 2
+                var file = "${name}.sub"; var n = 1
                 while (t.storageStat("/ext/subghz/$file")) { file = "${capName}($n).sub"; n++ }
                 t.storageWrite("/ext/subghz/$file", sub.toByteArray())
             }
@@ -661,7 +763,7 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
             if (text.isNullOrBlank()) { status = "Couldn't read $label."; return@launch }
             capturedSub = text; capName = label.substringAfterLast('/').removeSuffix(".sub")
             status = "Opened $label."
-            tryDecode(text, label)
+            tryDecode(text, label, addRawOnFail = true)
         }
     }
     fun trim() {
@@ -742,7 +844,9 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
                 val capHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                 var durationMenuOpen by remember { mutableStateOf(false) }
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
-                    .background(if (busy) Fox.surface2 else Fox.amber).clickable(enabled = !busy) {
+                    .background(if (busy) Fox.surface2 else if (connected) Fox.amber else Fox.amber.copy(alpha = 0.35f))
+                    .then(if (!busy && connected) Modifier.border(1.5.dp, Fox.violet, RoundedCornerShape(9.dp)) else Modifier)
+                    .clickable(enabled = !busy && connected) {
                         capHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                         listen()
                     }, contentAlignment = Alignment.Center) {
@@ -753,8 +857,8 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
                         }
                     }
                     // "Capture Live" stays centred on the whole button regardless of the duration chip.
-                    Text(when { rxStarting -> "Starting RX…"; busy -> "listening…"; else -> "Capture Live" },
-                        color = if (busy) Fox.fg else Fox.amberInk,
+                    Text(when { rxStarting -> "Starting RX…"; busy -> "listening…"; !connected -> "Connect a Flipper to capture"; else -> "Capture Live" },
+                        color = if (busy) Fox.fg else if (connected) Fox.amberInk else Fox.amberInk.copy(alpha = 0.5f),
                         fontFamily = FoxMono, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(vertical = 9.dp))
                     // Right-side duration picker — part of the same button; tapping it (not the body)
@@ -782,6 +886,29 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                // Continuous background listener (#250): capture with the app backgrounded / screen off.
+                val bgListening = CaptureListener.active
+                val canToggle = bgListening || connected   // always allow Stop; only allow Start when connected
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
+                        .background(if (bgListening) Color(0xFFB4232F) else if (connected) Fox.amber else Fox.amber.copy(alpha = 0.35f))
+                        .then(if (!bgListening && connected) Modifier.border(1.5.dp, Fox.violet, RoundedCornerShape(9.dp)) else Modifier)
+                        .clickable(enabled = canToggle) { if (bgListening) CaptureListenerService.stop(ctx) else CaptureListenerService.start(ctx) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (bgListening) "Stop background listening" else if (connected) "Listen continuously (background)" else "Connect a Flipper to listen",
+                        color = if (bgListening) Color.White else if (connected) Fox.amberInk else Fox.amberInk.copy(alpha = 0.5f),
+                        fontFamily = FoxMono, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Keeps capturing with the app backgrounded / screen off, notifying each hit.",
+                    color = Fox.faint, fontFamily = FoxMono, fontSize = 10.sp,
+                )
                 Spacer(Modifier.height(8.dp))
                 // Status line, with a Stop/Cancel pill while recording. Stop vanishes in the final second
                 // so a late tap can't race the window's own end. Pressing Stop asks the Flipper to finish
@@ -817,8 +944,8 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
                 if (capturedSub != null) {
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OrangeBtn("Save .sub (Phone)", Modifier.weight(1f)) { saveRawPhone() }
-                        OrangeBtn("Save .sub (Flipper)", Modifier.weight(1f)) { saveRawFlipper() }
+                        OrangeBtn("Save last → Phone", Modifier.weight(1f)) { if (capturedSub != null) saveNameFor = "phone" else status = "Nothing captured yet." }
+                        OrangeBtn("Save last → Flipper", Modifier.weight(1f)) { if (capturedSub != null) saveNameFor = "flipper" else status = "Nothing captured yet." }
                     }
                 }
             }
@@ -862,13 +989,27 @@ fun DecodeScreen(onOpenTrimmer: () -> Unit = {}) {
             containerColor = Fox.surface,
         )
     }
+
+    // #265 universal name-before-save prompt for the Decode screen's Save-to-device buttons.
+    SaveNameDialog(
+        visible = saveNameFor != null,
+        suggested = capName.ifBlank { "capture" },
+        onCancel = { saveNameFor = null },
+        onSave = { nm ->
+            val tgt = saveNameFor; saveNameFor = null
+            when (tgt) {
+                "phone" -> saveRawPhone(nm)
+                "flipper" -> saveRawFlipper(nm)
+            }
+        },
+    )
 }
 
 /** Full amber action button (Capture height), used for the Decode open/save sources. */
 @Composable
 private fun OrangeBtn(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier.clip(RoundedCornerShape(9.dp)).background(Fox.amber).clickable { onClick() }.padding(vertical = 9.dp),
+        modifier.clip(RoundedCornerShape(9.dp)).background(Fox.amber).border(1.5.dp, Fox.violet, RoundedCornerShape(9.dp)).clickable { onClick() }.padding(vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = Fox.amberInk, fontFamily = FoxMono, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -876,7 +1017,7 @@ private fun OrangeBtn(label: String, modifier: Modifier = Modifier, onClick: () 
 }
 
 @Composable
-private fun PickDropdown(options: List<String>, index: Int, onSelect: (Int) -> Unit) {
+internal fun PickDropdown(options: List<String>, index: Int, onSelect: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -902,7 +1043,7 @@ private fun PickDropdown(options: List<String>, index: Int, onSelect: (Int) -> U
 @Composable
 private fun PickChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Surface(modifier = modifier.clickable { onClick() }, shape = RoundedCornerShape(9.dp),
-        color = if (selected) Fox.amber else Fox.surface2, border = BorderStroke(1.dp, if (selected) Fox.amber else Fox.line2)) {
+        color = if (selected) Fox.amber else Fox.surface2, border = BorderStroke(1.dp, if (selected) Fox.violet else Fox.line2)) {
         Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
             Text(label, color = if (selected) Fox.amberInk else Fox.muted, fontFamily = FoxMono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
@@ -911,6 +1052,23 @@ private fun PickChip(label: String, selected: Boolean, modifier: Modifier = Modi
 
 /* ------------------------------- ARCHIVE ------------------------------- */
 data class SavedFile(val file: java.io.File, val meta: String, val freqHz: Int)
+
+/** Count .sub files on the Flipper SD under /ext/subghz, recursing into subfolders
+ *  (depth-capped, hidden dirs skipped). 0 when no Flipper is connected. */
+private suspend fun countFlipperSubs(path: String = "/ext/subghz", depth: Int = 0): Int {
+    if (depth > 6) return 0
+    val t = FlipperTransport.active ?: return 0
+    val entries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { t.storageList(path) } ?: return 0
+    var n = 0
+    for (e in entries) {
+        if (e.isDir) {
+            if (!e.name.startsWith(".")) n += countFlipperSubs("$path/${e.name}", depth + 1)
+        } else if (e.name.endsWith(".sub", true)) {
+            n++
+        }
+    }
+    return n
+}
 
 private fun scanSavedSubs(ctx: android.content.Context): List<SavedFile> {
     val dir = ctx.getExternalFilesDir(null) ?: return emptyList()
@@ -969,8 +1127,8 @@ fun ArchiveScreen() {
             val txt = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { f.file.readText() }.getOrNull() }
             if (txt == null) { status = "Couldn't read ${f.file.name}."; return@launch }
             // Decode so a known fob opens its D-pad; otherwise a fixed-code/RAW page (RAW send only).
-            val (frames, _) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { ArkeEngine.decode(txt) }
-            val frame = frames.firstOrNull() ?: ArkeEngine.Frame(
+            val (frames, _) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { FobEngine.decode(txt) }
+            val frame = frames.firstOrNull() ?: FobEngine.Frame(
                 "Fixed-code / RAW", null, null, null, null, null, null, null, null)
             status = ""
             openFob = DecodeFeed.makeItem(frame, txt)
@@ -1271,24 +1429,36 @@ private fun launchTargetFor(name: String, fullPath: String): Pair<String, String
 }
 
 /** Save bytes pulled off the Flipper into the phone's Downloads/FoxFW folder. Returns a status line. */
-private fun pushToDownloads(ctx: android.content.Context, filename: String, bytes: ByteArray): String = try {
+internal fun pushToDownloads(ctx: android.content.Context, filename: String, bytes: ByteArray): String = try {
+    val dot = filename.lastIndexOf('.')
+    val base = if (dot > 0) filename.substring(0, dot) else filename
+    val ext = if (dot > 0) filename.substring(dot) else ""
     if (android.os.Build.VERSION.SDK_INT >= 29) {
+        val resolver = ctx.contentResolver
+        val sel = "${android.provider.MediaStore.Downloads.DISPLAY_NAME} = ? AND ${android.provider.MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+        fun taken(nm: String): Boolean = resolver.query(
+            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(android.provider.MediaStore.Downloads._ID), sel, arrayOf(nm, "%FoxFW%"), null,
+        )?.use { it.moveToFirst() } ?: false
+        var name = filename; var n = 1
+        while (taken(name)) { name = "$base($n)$ext"; n++ }   // never overwrite — append (1), (2), …
         val values = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, filename)
+            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
             put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
             put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/FoxFW")
             put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
         }
-        val resolver = ctx.contentResolver
         val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: return "Couldn't create the file in Downloads."
         resolver.openOutputStream(uri)?.use { it.write(bytes) }
         values.clear(); values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
         resolver.update(uri, values, null, null)
-        "Saved $filename to Downloads/FoxFW."
+        "Saved $name to Downloads/FoxFW."
     } else {
         val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "FoxFW").apply { mkdirs() }
-        val f = java.io.File(dir, filename); f.writeBytes(bytes)
+        var f = java.io.File(dir, filename); var n = 1
+        while (f.exists()) { f = java.io.File(dir, "$base($n)$ext"); n++ }
+        f.writeBytes(bytes)
         "Saved to ${f.absolutePath}"
     }
 } catch (e: Exception) { "Push to phone failed: ${e.message}" }
@@ -1314,6 +1484,10 @@ fun SettingsScreen(fle: FlipperBle) {
 
     Box(Modifier.fillMaxSize()) {
         ScreenScroll {
+            // App-local save location — always available, no Flipper needed (task #223).
+            AppStorageSection()
+            // Capture notifications toggle (task #250) — also app-local, always visible.
+            CaptureAlertsSection()
             if (!connected) {
                 FoxCard { Text("Connect the Flipper to edit FoxFW settings, sync the clock and use device controls.",
                     color = Fox.muted, fontSize = 13.sp) }
@@ -1423,7 +1597,7 @@ private fun BigButton(label: String, onClick: () -> Unit) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     // Uniform width (fits the longest control label) + centred, rather than stretched full-width.
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Box(Modifier.width(220.dp).clip(RoundedCornerShape(10.dp)).background(Fox.amber).clickable {
+        Box(Modifier.width(220.dp).clip(RoundedCornerShape(10.dp)).background(Fox.amber).border(1.5.dp, Fox.violet, RoundedCornerShape(10.dp)).clickable {
             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
             onClick()
         }.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {

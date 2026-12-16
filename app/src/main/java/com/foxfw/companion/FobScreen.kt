@@ -62,17 +62,21 @@ fun FobScreen(item: DecodeFeed.Item, onBack: () -> Unit) {
     var devIdx by remember { mutableStateOf(FlipperRf.DEV_AUTO) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
+    var lastForged by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(item) {
-        val fi = withContext(Dispatchers.Default) { ArkeEngine.fobInfo(f.make) }
+        val fi = withContext(Dispatchers.Default) { FobEngine.fobInfo(f.make) }
         fob = fi
         loadErr = fi == null
     }
 
-    // Auto-clear a finished send result (Sent! / Send Failure) after 2s; "Sending…" stays until replaced.
+    // Auto-clear a transient result after a moment — but a Send Failure STAYS until the next action so
+    // it can actually be read (it was vanishing in ~2s, too fast to catch). Progress states
+    // ("Sending…" / "Encoding…") also stay until replaced by their result.
     LaunchedEffect(status) {
-        if (status.isNotEmpty() && !status.contains("Sending")) {
-            kotlinx.coroutines.delay(2000)
+        val sticky = status.contains("Sending") || status.contains("Encoding") || status.contains("Failure")
+        if (status.isNotEmpty() && !sticky) {
+            kotlinx.coroutines.delay(2500)
             status = ""
         }
     }
@@ -80,8 +84,17 @@ fun FobScreen(item: DecodeFeed.Item, onBack: () -> Unit) {
     // No rolling counter in the decode => a fixed-code protocol (gates / old fobs): it simply
     // retransmits the captured signal. A rolling protocol we ALSO hold an on-phone encoder for can
     // additionally forge the next valid code; a rolling protocol without an encoder is replay-only.
-    val isFixed = f.cnt == null
-    val canEncodeRolling = !isFixed && fob?.hasCipher == true && fob?.route != "replay" && f.serialHex != null
+    val isFixed = f.cnt == null && fob?.route != "native"
+    // The "native" route (Fiat V1 Hitag2) forges only from a cracked capture (needs the recovered
+    // device key); without it there is no secret to re-encrypt with, so it stays replay-only.
+    val canEncodeRolling = !isFixed && fob?.hasCipher == true && fob?.route != "replay" && f.serialHex != null &&
+        (fob?.route != "native" || fob?.needsCrack != true || f.cracked == true)
+    // Replay-rolling (decode-only) protocols can attempt a clean native reconstruction. The native
+    // path self-verifies (round-trips or returns nothing), so offering it is always safe; the Python
+    // make-gate is only consulted when the .so is unavailable.
+    // Native self-verifying recon handles the attempt (round-trips or replays), so offer it for any
+    // replay-rolling protocol when the .so is loaded.
+    val canRecon = !isFixed && !canEncodeRolling && NativeDecode.loaded
 
     fun subFreq(sub: String): Int =
         sub.lineSequence().firstOrNull { it.startsWith("Frequency:") }?.substringAfter(":")?.trim()
@@ -102,12 +115,13 @@ fun FobScreen(item: DecodeFeed.Item, onBack: () -> Unit) {
 
     // Send the captured signal as-is (the RAW .sub). Available for every protocol.
     fun sendRaw() {
-        if (fob == null || busy) return
+        val fi = fob ?: return
+        if (busy) return
         val tag = devTag()
         scope.launch {
             busy = true
             status = tag + "Sending…"
-            val r = FlipperRf.tx(item.subText, subFreq(item.subText), devIdx)
+            val r = FlipperRf.tx(FlipperRf.clampRawGapsForReplay(item.subText), subFreq(item.subText), devIdx, FoxPresets.byLabel(fi.preset))
             status = tag + if (r.ok) "Sent!" else "Send Failure — ${r.label}"
             busy = false
         }
@@ -122,20 +136,89 @@ fun FobScreen(item: DecodeFeed.Item, onBack: () -> Unit) {
         scope.launch {
             busy = true
             status = tag + "Sending…"
-            val res = withContext(Dispatchers.Default) { ArkeEngine.forge(f.make, serial, counter, code) }
-            when (res) {
-                is ForgeResult.Raw -> {
-                    val r = FlipperRf.tx(res.sub, fi.freqHz, devIdx, presetIdx(fi.preset))
-                    status = tag + if (r.ok) "Sent!" else "Send Failure — ${r.label}"
-                    if (r is TxResult.Ok) counter += 1 // advance only on a CONFIRMED TX
+            // Native genuine forge first (firmware-exact: cracks the capture, re-encrypts the chosen
+            // button at the current counter, renders a RAW .sub). Falls back to the Python forge engine
+            // when native can't help (no genuine encoder for this protocol, the device key isn't in the
+            // embedded keystore, or the .so is unavailable).
+            // Gate rolling codes (Nice FloR-S, CAME Atomo, Ditec, Hay21, Phoenix) surface no counter;
+            // the native encoder auto-advances +1 when given no override (cnt=-1). Forge from the
+            // PREVIOUS forged sub so repeated presses roll forward (and let the user catch up if the
+            // receiver advanced). Non-gate natives (Fiat V1) use the live counter as an override.
+            val forgeSrc = if (fi.gate) (lastForged ?: item.subText) else item.subText
+            val forgeCnt = if (fi.gate) -1L else counter
+            val nativeSub = withContext(Dispatchers.Default) {
+                NativeDecode.forgeRawSafe(forgeSrc, code, forgeCnt)
+            }
+            if (nativeSub != null) {
+                val r = FlipperRf.tx(nativeSub, subFreq(nativeSub), devIdx, FoxPresets.byLabel(fi.preset))
+                status = tag + if (r.ok) "Sent!" else "Send Failure — ${r.label}"
+                if (r is TxResult.Ok) { if (fi.gate) lastForged = nativeSub else counter += 1 } // advance only on a CONFIRMED TX
+            } else {
+                val res = withContext(Dispatchers.Default) { FobEngine.forge(f.make, serial, counter, code) }
+                when (res) {
+                    is ForgeResult.Raw -> {
+                        val r = FlipperRf.tx(res.sub, fi.freqHz, devIdx, FoxPresets.byLabel(fi.preset))
+                        status = tag + if (r.ok) "Sent!" else "Send Failure — ${r.label}"
+                        if (r is TxResult.Ok) counter += 1 // advance only on a CONFIRMED TX
+                    }
+                    is ForgeResult.Protocol -> {
+                        val r = FlipperRf.txProtocol(res.sub)
+                        status = tag + r.label
+                    }
+                    is ForgeResult.Err -> status = tag + "Send Failure — ${res.msg}"
                 }
-                is ForgeResult.Protocol -> {
-                    val r = FlipperRf.txProtocol(res.sub)
-                    status = tag + r.label
-                }
-                is ForgeResult.Err -> status = tag + "Send Failure — ${res.msg}"
             }
             busy = false
+        }
+    }
+
+    // Reconstruct a clean protocol frame (same counter) from the decode and TX it — Route A,
+    // for decode-only protocols whose firmware encoder is enc_recon_manchester (e.g. Honda V6).
+    fun sendRecon() {
+        val fi = fob ?: return
+        if (busy) return
+        val tag = devTag()
+        scope.launch {
+            busy = true
+            status = tag + "Encoding…"
+            val sub = withContext(Dispatchers.Default) { FobEngine.reconEncode(item.subText) }
+            // Native recon self-verified it round-trips; null means no clean recon, so replay the
+            // exact capture (always a faithful round-trip). Either way we transmit.
+            val toSend = sub ?: item.subText
+            val r = FlipperRf.tx(toSend, subFreq(toSend), devIdx, FoxPresets.byLabel(fi.preset))
+            status = tag + if (r.ok) (if (sub != null) "Sent (clean)!" else "Sent (replay)!")
+                           else "Send Failure — ${r.label}"
+            busy = false
+        }
+    }
+
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var saveTarget by remember { mutableStateOf<String?>(null) }
+    fun saveName(): String {
+        val ts = java.text.SimpleDateFormat("yyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date(item.tMs))
+        val base = f.make.replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').ifEmpty { "SubGHz" }
+        val serial = f.serialHex?.filter { it.isLetterOrDigit() }?.takeIf { it.isNotEmpty() }
+        return listOfNotNull(base, serial, ts).joinToString("_")
+    }
+    fun savePhone(nm: String) {
+        if (item.subText.isBlank()) { status = "Nothing to save."; return }
+        scope.launch {
+            status = withContext(Dispatchers.IO) { pushToDownloads(ctx, "$nm.sub", item.subText.toByteArray()) }
+        }
+    }
+    fun saveFlipper(nm: String) {
+        if (item.subText.isBlank()) { status = "Nothing to save."; return }
+        if (!FlipperRf.connected) { status = "Connect the Flipper first."; return }
+        scope.launch {
+            status = "Saving to the Flipper…"
+            val ok = withContext(Dispatchers.IO) {
+                val t = FlipperTransport.active ?: return@withContext false
+                t.storageMkdir("/ext/subghz")
+                var file = "$nm.sub"; var n = 1
+                while (t.storageStat("/ext/subghz/$file")) { file = "$nm($n).sub"; n++ }
+                t.storageWrite("/ext/subghz/$file", item.subText.toByteArray())
+            }
+            status = if (ok) "Saved to /ext/subghz on the Flipper." else "Save to Flipper failed — is it on its desktop?"
         }
     }
 
@@ -158,7 +241,8 @@ fun FobScreen(item: DecodeFeed.Item, onBack: () -> Unit) {
                     when {
                         isFixed -> "Fixed Code Protocol — transmits the captured signal."
                         canEncodeRolling -> "Rolling code — send the next valid code, or replay the capture."
-                        else -> "Rolling code — no on-phone encoder; replay the capture only."
+                        canRecon -> "Reconstruct a clean frame (same counter) or replay the capture."
+                        else -> "Rolling code — replay sends the exact captured signal."
                     },
                     color = Fox.muted, fontFamily = FoxMono, fontSize = 11.sp,
                 )
@@ -169,7 +253,7 @@ fun FobScreen(item: DecodeFeed.Item, onBack: () -> Unit) {
                         .forEach { (lbl, d) -> Chip(lbl, d == devIdx, Modifier.weight(1f)) { devIdx = d } }
                 }
 
-                if (canEncodeRolling) {
+                if (canEncodeRolling && fob?.gate != true) {
                     // live counter + manual bump (re-sync if the receiver rolled ahead)
                     Eyebrow("Counter")
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -183,6 +267,21 @@ fun FobScreen(item: DecodeFeed.Item, onBack: () -> Unit) {
                 // buttons (rolling generate+TX) where it has them, else inert arrows.
                 Eyebrow(if (canEncodeRolling) "Buttons generate next valid code & TX" else "Send", center = canEncodeRolling)
                 FobDpad(fob!!.buttons, canEncodeRolling, busy, onSend = { sendRolling(it) }, onRaw = { sendRaw() })
+                if (canRecon) {
+                    Eyebrow("Clean encode")
+                    PadButton(if (busy) "Encoding…" else "Encode (clean) & TX", Modifier.fillMaxWidth(), enabled = !busy, accent = Fox.violet, ink = Fox.violetInk) { sendRecon() }
+                }
+                Eyebrow("Save this capture")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PadButton("Save .sub (Phone)", Modifier.weight(1f), enabled = !busy) { saveTarget = "phone" }
+                    PadButton("Save .sub (Flipper)", Modifier.weight(1f), enabled = !busy) { saveTarget = "flipper" }
+                }
+                SaveNameDialog(
+                    visible = saveTarget != null,
+                    suggested = saveName(),
+                    onCancel = { saveTarget = null },
+                    onSave = { nm -> val tgt = saveTarget; saveTarget = null; if (tgt == "phone") savePhone(nm) else saveFlipper(nm) },
+                )
                 if (status.isNotEmpty()) Text(status, color = Fox.live, fontFamily = FoxMono, fontSize = 11.sp,
                     modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 if (!FlipperRf.connected) {
@@ -195,7 +294,7 @@ fun FobScreen(item: DecodeFeed.Item, onBack: () -> Unit) {
 }
 
 /** The fob D-pad — shown on every protocol. Fixed positions by function: top Lock, bottom Unlock,
- *  left Trunk, right Panic; the centre always replays the RAW capture. A position the protocol doesn't
+ *  left Trunk, right Panic; the centre always replays the captured signal. A position the protocol doesn't
  *  have (or any fixed-code page) shows an inert arrow in the same amber box. Rolling buttons that don't
  *  map to one of the four (e.g. "Remote") stack underneath. `canSend` gates the rolling directions. */
 @Composable
@@ -212,7 +311,7 @@ private fun FobDpad(buttons: List<FobButton>, canSend: Boolean, busy: Boolean, o
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DpadCell(left, -90f, busy, Modifier.weight(1f), onSend)
-            PadButton("RAW", Modifier.weight(1f), enabled = !busy) { onRaw() }
+            PadButton(if (canSend) "Replay" else "Send", Modifier.weight(1f), enabled = !busy) { onRaw() }
             DpadCell(right, 90f, busy, Modifier.weight(1f), onSend)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -248,7 +347,7 @@ private fun DpadCell(b: FobButton?, rot: Float, busy: Boolean, modifier: Modifie
 
 @Composable
 private fun Eyebrow(text: String, center: Boolean = false) =
-    Text(text.uppercase(), color = Fox.muted, fontFamily = FoxMono, fontSize = 10.sp, letterSpacing = 1.sp,
+    Text(text.uppercase(), color = Fox.violet, fontFamily = FoxMono, fontSize = 10.sp, letterSpacing = 1.sp,
         modifier = if (center) Modifier.fillMaxWidth() else Modifier,
         textAlign = if (center) androidx.compose.ui.text.style.TextAlign.Center else null)
 
@@ -257,7 +356,7 @@ private fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier
     Box(
         modifier.clip(RoundedCornerShape(9.dp))
             .background(if (selected) Fox.amber else Fox.surface2)
-            .border(1.dp, if (selected) Fox.amber else Fox.line2, RoundedCornerShape(9.dp))
+            .border(1.dp, if (selected) Fox.violet else Fox.line2, RoundedCornerShape(9.dp))
             .clickable { onClick() }.padding(vertical = 9.dp, horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -267,14 +366,15 @@ private fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun PadButton(label: String, modifier: Modifier = Modifier, enabled: Boolean, onClick: () -> Unit) {
+private fun PadButton(label: String, modifier: Modifier = Modifier, enabled: Boolean, accent: androidx.compose.ui.graphics.Color = Fox.amber, ink: androidx.compose.ui.graphics.Color = Fox.amberInk, onClick: () -> Unit) {
     Box(
         modifier.height(54.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (enabled) Fox.amber else Fox.surface2)
+            .background(if (enabled) accent else Fox.surface2)
+            .then(if (enabled && accent == Fox.amber) Modifier.border(1.5.dp, Fox.violet, RoundedCornerShape(12.dp)) else Modifier)
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (enabled) Fox.amberInk else Fox.muted, fontFamily = FoxMono, fontSize = 14.sp,
+        Text(label, color = if (enabled) ink else Fox.muted, fontFamily = FoxMono, fontSize = 14.sp,
             fontWeight = FontWeight.Bold)
     }
 }

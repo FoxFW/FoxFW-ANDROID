@@ -15,6 +15,12 @@ sealed class TxResult(val ok: Boolean, val label: String) {
     // false-succeeded, or a resident FAP — e.g. a leaked live sweep — was holding the loader).
     // The radio was NOT keyed, so this is a FAILURE: say so instead of claiming a transmit.
     object NotTransmitted : TxResult(false, "didn't transmit — close any app on the Flipper (hold Back) & retry")
+    // FAP fox_do_tx distinct failure codes (fox_ch_subghz.c): -4 the file-encoder worker wouldn't start
+    // (the .sub probably isn't a RAW pulse-train capture); -5 the async TX never completed within the
+    // FAP's 8s cap (radio stalled / contention) — the FAP now bails + reports instead of hanging to the
+    // 20s watchdog crash.
+    object EncoderFail : TxResult(false, "TX encoder couldn't start — this .sub may not be a RAW capture")
+    object TxStalled : TxResult(false, "radio didn't finish the send (stalled) — try USB, or reconnect BLE")
     object SavedForProtoPirate : TxResult(true, "saved — transmit via ProtoPirate")
 }
 
@@ -29,6 +35,8 @@ fun txResultFromStatus(launchedOk: Boolean, status: String?): TxResult = when {
         "radio-fail", "-2" -> TxResult.RadioFail
         "no-device", "-3" -> TxResult.NoDevice
         "bad-args", "-1" -> TxResult.BadArgs
+        "-4" -> TxResult.EncoderFail
+        "-5" -> TxResult.TxStalled
         else -> TxResult.BadArgs
     }
 }

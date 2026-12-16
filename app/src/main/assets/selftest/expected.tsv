@@ -1,0 +1,46 @@
+01 Honda V6.sub	Honda V6	45
+02 Honda V8.sub	Honda V8	66
+03 Fiat Ducato V0.sub	Fiat Ducato V0	71
+04 Honda V3.sub	HondaV2&V3	120
+05 Honda V5.sub	Honda V5	135
+06 Honda V7.sub	Honda V7	88
+07 Honda V4.sub	Honda V4	51
+08 Honda V9.sub	Honda V9	136
+09 Honda V10.sub	Honda V10	96
+10 Jeep V0.sub	Jeep V0	96
+11 Chevrolet V0.sub	Chevrolet V0	96
+12 Renault V4 xHorse.sub	Renault/xHorse V4	88
+13 Mitsubishi V1.sub	Mitsubishi V1	96
+14 Audi V2.sub	Audi V2	72
+15 BMW V3.sub	BMW/Mini V3	64
+16 BMW V2.sub	BMW V2	56
+17 VAG Polo.sub	VAG Polo	80
+18 Mazda V1.sub	Mazda V1	71
+19 Mazda V2.sub	Mazda V2	63
+20 Audi V3.sub	Audi V3	96
+21 Lexus V0.sub	Lexus V0	224
+22 Nissan V0.sub	Nissan V0	64
+23 Renault V2.sub	Renault V2	82
+24 Renault V3.sub	Renault V3	72
+25 LDV Maxus V0.sub	LDV V0	128
+26 Fiat V1 recover (L1 L2 ESP32).sub	Fiat V1	102
+27 GARBAGE unparseable (expected cannot-parse).sub		
+27 Opel V0.sub	Opel V0	64
+28 Peugot V0.sub	Peugot V0	80
+29 Continental RKE.sub	Continental RKE	112
+30 Nidec RKE.sub	Nidec RKE	64
+31 Tesla Charge.sub	Tesla Charge	50
+32 Audi V1.sub	Audi V1	88
+33 GM ABO1502T.sub	GM	112
+34 Hitag2.sub	Hitag2	103
+35 AstroStart 2000.sub	AstroStart 2000	52
+36 Audiovox PRO.sub	Audiovox PRO	25
+37 Compustar.sub	Compustar	36
+38 HondaV2&V3.sub	HondaV2&V3	120
+39 Toyota V0.sub	Toyota V0	88
+40 Fiat Multi.sub	Fiat Multi	70
+41 Alps FWB1U545.sub	Alps FWB1U545	76
+42 Microchip 6SC2.sub	Microchip 6SC2	64
+43 SantaFe 13-16.sub	SantaFe 13-16	80
+44 Code Alarm.sub	Code Alarm	60
+45 Hyundai-Kia RIO.sub	Hyundai/Kia RIO	64

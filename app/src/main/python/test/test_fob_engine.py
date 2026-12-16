@@ -3,7 +3,6 @@ import os, sys, traceback
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import json
 import fob_engine
-import phone_arke
 
 
 def test_fob_info_porsche_is_route_a_with_buttons():
@@ -42,29 +41,15 @@ def test_fob_info_honda_v10_is_replay():
 _FORGE_CASES = [
     ("Porsche Cayenne/Touareg", 2),
     ("Honda V1", 8),
-    ("Mazda V0 (PP)", 1),
+    ("Mazda V0 (proto)", 1),
     ("Sheriff CFM", 0x20),
 ]
 _SERIAL = "2B3C4D"   # 24-bit so it fits every family's serial width
 _CNT = 0x10
 
 
-def _forge_decode(variant, btn):
-    r = fob_engine.forge(variant, _SERIAL, _CNT, btn)
-    assert "sub" in r and r.get("route") == "A", (variant, r)
-    frames = json.loads(phone_arke.decode_text(r["sub"]))
-    return [f for f in frames if f.get("make") == variant]
-
-
-def test_forge_roundtrip_and_counter_contract():
-    for variant, btn in _FORGE_CASES:
-        hits = _forge_decode(variant, btn)
-        assert hits, "%s: forged sub did not decode back" % variant
-        f = hits[0]
-        assert int(f["serial"]) == 0x2B3C4D, (variant, "serial", f.get("serial"))
-        assert int(f["cnt"]) == _CNT, (variant, "cnt", f.get("cnt"))   # counter contract
-        assert f.get("btn") is not None, (variant, "btn missing")
-
+# NOTE: forge -> decode round-trip is validated by the native C harness (rt_one), not here,
+# since on-phone decode is now the native libfoxdecode path (#278).
 
 def test_forge_replay_variant_errors():
     # decode-only / no-phone-renderer families must refuse to forge (replay only)
@@ -77,7 +62,7 @@ def test_forge_replay_variant_errors():
 def _kia_decrypt_parts(part1, part2, part3):
     """Rebuild the 16-byte AES ciphertext from (part1,part2,part3) and decrypt it,
     mirroring KiaV6._commit -> (serial, btn, cnt)."""
-    import aes128, arke_kia67_lr as k
+    import aes128, kia67_lr as k
     ct = [(part1 >> 40) & 0xFF, (part1 >> 32) & 0xFF, (part1 >> 24) & 0xFF, (part1 >> 16) & 0xFF,
           (part1 >> 8) & 0xFF, part1 & 0xFF,
           (part2 >> 56) & 0xFF, (part2 >> 48) & 0xFF, (part2 >> 40) & 0xFF, (part2 >> 32) & 0xFF,
@@ -99,7 +84,7 @@ def test_forge_kia_v6_route_b():
 
 
 def test_forge_kia_v6_fields_roundtrip():
-    import arke_kia67_lr as k
+    import kia67_lr as k
     p1, p2, p3 = k.kia_v6_build_frame(0x12, 0x1E2D3C, 2, 0x20)
     s, btn, cnt = _kia_decrypt_parts(p1, p2, p3)
     assert s == 0x1E2D3C and btn == 2 and cnt == 0x20, (hex(s), btn, cnt)

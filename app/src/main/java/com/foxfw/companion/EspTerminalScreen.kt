@@ -221,7 +221,7 @@ private fun EspTerminalBody(domainKey: String, domain: EspDomain, refreshing: Bo
                             "This board has official Fox ESP32 Firmware installed.")
                         EspDetect.NONFOX -> PillSpec("NON-FOXFW", Fox.live, Fox.liveDim,
                             "This board does NOT contain Fox ESP32 Firmware and may not function as expected.")
-                        EspDetect.ERROR -> PillSpec("ERROR", Fox.amber, Fox.amberDim,
+                        EspDetect.ERROR -> PillSpec("ERROR", Fox.crit, Fox.crit.copy(alpha = 0.16f),
                             "There was an error detecting the board, please reconnect.")
                         EspDetect.PENDING -> PillSpec("DETECTING…", Fox.muted, Fox.line,
                             "Still identifying the board — give it a moment.")

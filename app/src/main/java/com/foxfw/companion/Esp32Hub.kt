@@ -84,9 +84,12 @@ internal object Esp32Hub {
                 appCtx?.let { HandshakeNotifier.notifyCapture(it, "⚡ Handshake captured", "$tgt$ev — saved to SD (.pcap)") }
             }
         }
-        if (autoShip) {
-            Regex("""WPA\*0[12]\*\S+""").find(line)?.value?.let { cand ->
-                if (WpaCrack.parsePmkid(cand) != null || WpaCrack.parseEapol(cand) != null) {
+        Regex("""WPA\*0[12]\*\S+""").find(line)?.value?.let { cand ->
+            if (WpaCrack.parsePmkid(cand) != null || WpaCrack.parseEapol(cand) != null) {
+                // Save-where-caught: persist every valid handshake to the phone, whether or
+                // not auto-ship (cracker prefill) is on, mirroring the Flipper/FoxDen saves.
+                appCtx?.let { PmkidStore.save(it, cand) }
+                if (autoShip) {
                     CrackInbox.offer(cand)
                     lines.add("[→ shipped handshake to cracker]")
                 }

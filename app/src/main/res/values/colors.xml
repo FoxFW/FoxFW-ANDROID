@@ -1,4 +1,7 @@
 <resources>
     <color name="foxfw_bg">#0E0D10</color>
     <color name="foxfw_icon_bg">#161018</color>
+    <color name="foxfw_stop_red">#E0392B</color>
+    <color name="foxfw_stop_red_pressed">#B02A20</color>
+    <color name="foxfw_update_green">#2FAA4E</color>
 </resources>

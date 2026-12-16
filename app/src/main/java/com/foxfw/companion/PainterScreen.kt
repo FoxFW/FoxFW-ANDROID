@@ -421,15 +421,3 @@ private fun PTool(glyph: String, active: Boolean, enabled: Boolean = true, onCli
     ) { Text(glyph, color = if (!enabled) Fox.faint else if (active) Fox.amber else Fox.fg, fontSize = 15.sp) }
 }
 
-/** Placeholder for FoxLAB tools not yet ported natively, so their tiles work while they're built. */
-@Composable
-fun FoxLabComingSoon(title: String, note: String, onClose: () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(title, color = Fox.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        FoxCard { Text(note, color = Fox.muted, fontFamily = FoxMono, fontSize = 12.sp, lineHeight = 17.sp) }
-    }
-}

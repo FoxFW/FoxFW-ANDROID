@@ -1,12 +1,14 @@
-# ---- Gradle / Android build output ----
-#.gradle/
-/build/
-#app/build/
-app/build/outputs/apk/debug
-#captures/
-#.cxx/
-#*.apk
-#*.aab
+# ---- Gradle / Android build output (regenerated; never tracked) ----
+.gradle/
+build/
+.cxx/
+captures/
+*.apk
+*.aab
+
+# ---- Python bytecode cache (Chaquopy source stays; cache never) ----
+__pycache__/
+*.pyc
 
 # ---- Machine-specific config (never commit; each machine has its own) ----
 # local.properties holds sdk.dir for THIS machine. Android Studio regenerates it
@@ -26,3 +28,11 @@ compile_apk.bat
 *.iml
 .DS_Store
 Thumbs.db
+
+
+# local build helper (contains signing password) + its build logs
+logs/
+*.bak_*
+*.o_x
+app/src/main/cpp/subghz/obj/
+app/src/main/cpp/subghz/host_test

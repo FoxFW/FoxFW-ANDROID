@@ -15,15 +15,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import com.foxfw.companion.ui.Fox
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * FoxFW-only gate. This companion is built exclusively for FoxFW v2.1+ (the first version carrying
  * the companion IO app + the core firmware work the app relies on), so on connect it verifies:
  *   1. the Flipper runs FoxFW v2.1 or newer  (device_info key `fox_version`, added by FoxFW)
  *   2. the companion IO app is installed      (the fox_android_companion.fap on SD)
- * No FoxFW, or too old -> a blocking dialog pointing at the FoxFW download. FoxFW but no IO app ->
- * a (dismissable) notice that it's needed for most actions.
+ * No FoxFW, or too old -> a blocking dialog pointing at the FoxFW download. The companion IO app now
+ * ships with FoxFW v2.1+, so if it's absent it was removed -> a dismissable "reinstall to restore" notice.
  */
+/** Nav bridge: the companion-missing gate (rendered outside FoxApp) asks FoxApp to open Firmware
+ *  Update, mirroring the SpecHandoff pattern. */
+object GateNav {
+    var openFwUpdate by mutableStateOf(false)
+}
+
 object FoxGate {
     const val IO_FAP = "/ext/apps/System/fox_android_companion.fap"
     const val FOXFW_URL = "https://github.com/FoxFW"
@@ -102,18 +115,40 @@ fun FoxGateDialogs(fle: FlipperBle) {
             containerColor = Fox.surface,
         )
     } else if (!r.ioInstalled && !ioDismissed) {
-        // FoxFW is fine, but the IO app isn't installed.
+        val scope = rememberCoroutineScope()
+        var repairing by remember { mutableStateOf(false) }
+        var repairMsg by remember { mutableStateOf<String?>(null) }
+        fun repair() {
+            if (repairing) return
+            repairing = true; repairMsg = "Repairing — pushing the companion app to your Flipper…"
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    runCatching { ctx.assets.open(FoxGate.IO_FAP.substringAfterLast('/')).readBytes() }.getOrNull()
+                }
+                if (bytes == null) { repairing = false; repairMsg = "Couldn't read the bundled app — use Re-install instead."; return@launch }
+                val res = withContext(Dispatchers.IO) { FlipperRf.deployFap(bytes) }
+                repairing = false
+                if (res.endsWith("OK")) { repairMsg = "Repaired — companion app restored. You're good to go."; ioDismissed = true }
+                else repairMsg = "Repair failed ($res). Try Re-install."
+            }
+        }
         AlertDialog(
             onDismissRequest = { ioDismissed = true },
-            title = { Text("Companion app required", color = Fox.amber) },
+            title = { Text("Companion app missing", color = Fox.amber) },
             text = {
                 Text(
-                    "The FoxFW companion app isn't installed on this Flipper. It's required for most actions " +
-                        "(it runs quietly in the background to bridge the app to your Flipper). Install it from the FoxFW release.",
+                    repairMsg ?: ("The FoxFW companion app isn't on this Flipper (it ships with FoxFW, so it looks " +
+                        "like it was removed). Repair drops it back on in seconds; Re-install opens the firmware page. " +
+                        "Most actions need it — it runs quietly in the background to bridge the app to your Flipper."),
                     color = Fox.fg, fontSize = 13.sp, lineHeight = 18.sp,
                 )
             },
-            confirmButton = { TextButton(onClick = { openFoxFw() }) { Text("Get it", color = Fox.amber) } },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = !repairing, onClick = { repair() }) { Text(if (repairing) "Repairing…" else "Repair", color = Fox.amber) }
+                    TextButton(enabled = !repairing, onClick = { GateNav.openFwUpdate = true; ioDismissed = true }) { Text("Re-install", color = Fox.amber) }
+                }
+            },
             dismissButton = { TextButton(onClick = { ioDismissed = true }) { Text("Later", color = Fox.muted) } },
             containerColor = Fox.surface,
         )

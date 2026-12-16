@@ -5,7 +5,7 @@ durations at the protocol's datarate. Generate-able from the companion's Car & G
 on-air correctness is device-verified (V1). Furi-free, stdlib-only (Chaquopy).
 
 NOTE: KeeLoq / PT2262 / Somfy RTS / Linear in the PandwaRF library are already covered by the
-companion's arke/ProtoPirate engine, so they are NOT re-ported here.
+companion's forge engine, so they are NOT re-ported here.
 """
 
 _PRESET_OOK650 = "FuriHalSubGhzPresetOok650Async"

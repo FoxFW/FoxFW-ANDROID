@@ -94,6 +94,7 @@ fun SubGhzViewerScreen(fle: FlipperBle, onClose: () -> Unit) {
     var durations by remember { mutableStateOf(IntArray(0)) }
     var original by remember { mutableStateOf(IntArray(0)) }   // the capture as loaded, for Reset to restore after a trim
     var sourceName by remember { mutableStateOf("") }
+    var saveNameFor by remember { mutableStateOf<String?>(null) }   // "phone" | "flipper" when the name-before-save dialog is open (#265)
     var viewStart by remember { mutableStateOf(0) }
     var viewEnd by remember { mutableStateOf(0) }
     // drag selection, as fractions (0..1) of the canvas width
@@ -173,9 +174,9 @@ fun SubGhzViewerScreen(fle: FlipperBle, onClose: () -> Unit) {
 
     fun outName() = (sourceName.ifBlank { "trimmed" }).replace(Regex("\\.(sub|ir)$", RegexOption.IGNORE_CASE), "") + "_trimmed.sub"
 
-    fun saveToPhone() {
+    fun saveToPhone(outBase: String) {
         if (durations.isEmpty()) return
-        val text = buildSubText(meta, visible()); val fname = outName()
+        val text = buildSubText(meta, visible()); val fname = "$outBase.sub"
         try {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 val values = android.content.ContentValues().apply {
@@ -192,18 +193,19 @@ fun SubGhzViewerScreen(fle: FlipperBle, onClose: () -> Unit) {
                 status = "Saved $fname to your Downloads folder."
             } else {
                 val f = java.io.File(ctx.getExternalFilesDir(null), fname); f.writeText(text)
+                FoxSaver.mirror(ctx, f, "subghz")
                 status = "Saved to ${f.absolutePath}"
             }
         } catch (e: Exception) { status = "Save to phone failed: ${e.message}" }
     }
 
-    fun saveToFlipper() {
+    fun saveToFlipper(outBase: String) {
         if (!connected) { status = "Connect the Flipper first."; return }
         if (durations.isEmpty()) return
         busy = true; status = "Saving to the Flipper…"
         scope.launch {
             try {
-                val base = outName().removeSuffix(".sub")
+                val base = outBase
                 var file = "$base.sub"; var n = 2
                 while (fle.storageStat("/ext/subghz/$file")) { file = "$base($n).sub"; n++ }
                 val ok = fle.storageWrite("/ext/subghz/$file", buildSubText(meta, visible()).toByteArray()) { s, t -> status = "Saving… ($s/$t)" }
@@ -275,8 +277,8 @@ fun SubGhzViewerScreen(fle: FlipperBle, onClose: () -> Unit) {
                 Text("Drag across the waveform to select a span, then Set trim.", color = Fox.faint, fontFamily = FoxMono, fontSize = 9.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MBtn("Set trim", Modifier.weight(1f), accent = selA != null && selB != null) { setTrimFromSelection() }
-                    MBtn("Save to Phone", Modifier.weight(1f)) { saveToPhone() }
-                    MBtn(if (busy) "…" else "Save to Flipper", Modifier.weight(1f), accent = connected && !busy) { if (!busy) saveToFlipper() }
+                    MBtn("Save to Phone", Modifier.weight(1f)) { if (durations.isNotEmpty()) saveNameFor = "phone" else status = "Nothing to save yet." }
+                    MBtn(if (busy) "…" else "Save to Flipper", Modifier.weight(1f), accent = connected && !busy) { if (busy) {} else if (!connected) status = "Connect the Flipper first." else if (durations.isEmpty()) status = "Nothing to save yet." else saveNameFor = "flipper" }
                 }
             }
         }
@@ -303,5 +305,19 @@ fun SubGhzViewerScreen(fle: FlipperBle, onClose: () -> Unit) {
                 }
             }
         }
+
+        // #265 universal name-before-save prompt for the Trimmer's Save-to-device buttons.
+        SaveNameDialog(
+            visible = saveNameFor != null,
+            suggested = outName().removeSuffix(".sub"),
+            onCancel = { saveNameFor = null },
+            onSave = { nm ->
+                val tgt = saveNameFor; saveNameFor = null
+                when (tgt) {
+                    "phone" -> saveToPhone(nm)
+                    "flipper" -> saveToFlipper(nm)
+                }
+            },
+        )
     }
 }

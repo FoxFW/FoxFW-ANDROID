@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""aes128.py -- self-contained AES-128 single-block encrypt/decrypt (ECB core),
-pure Python, no external dependency, for use inside the arke Sub-GHz decoders that
+pure Python, no external dependency, for use inside the Sub-GHz decoders that
 carry AES-encrypted rolling codes (KIA/HYU V6, ...). Bit-exact with the reference
 FIPS-197 algorithm; self-tested at import-time against the FIPS-197 C.1 vector and
 against the recovered KIA V6 vector.

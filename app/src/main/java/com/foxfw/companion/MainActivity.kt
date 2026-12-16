@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
@@ -82,7 +83,30 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         usbReceiver?.let { runCatching { unregisterReceiver(it) } }
+        if (isFinishing) CaptureAlerts.appClosed(this)   // back-to-exit / swiped away -> drop the status card
         super.onDestroy()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        CaptureAlerts.appOpened(this)   // re-assert the status card on every return to foreground (ASAP after a swipe)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleFoxNav(intent)
+    }
+
+    private fun handleFoxNav(intent: android.content.Intent?) {
+        when (intent?.getStringExtra("fox_nav")) {
+            "decode" -> {
+                if (intent.getStringExtra("fox_action") == "stop") CaptureListenerService.stop(this)
+                CaptureNav.loadSubTs = intent.getLongExtra("fox_sub_ts", 0L)
+                CaptureNav.openDecode++
+            }
+            "fwupdate" -> GateNav.openFwUpdate = true
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,6 +120,8 @@ class MainActivity : ComponentActivity() {
                 "Jenny's Home (-30 dBm) · Full WPA handshake captured · 1 total — saved to SD (.pcap)",
             )
         }
+        handleFoxNav(intent)
+        CaptureAlerts.appOpened(this)   // persistent status card while the app is open
         usbReceiver = UsbLink.register(this) // auto-detect a plugged-in Flipper (USB-preferred transport)
         UsbLink.scan(this)
         setContent {
@@ -130,11 +156,23 @@ class MainActivity : ComponentActivity() {
                     else launcher.launch(perms)
                 }
                 var splash by remember { mutableStateOf(true) }
-                LaunchedEffect(Unit) { kotlinx.coroutines.delay(2900); splash = false }
+                LaunchedEffect(Unit) { kotlinx.coroutines.delay(4900); splash = false }
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 var showWhatsNew by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) { if (WhatsNew.shouldShow(ctx)) showWhatsNew = true }
-                LaunchedEffect(Unit) { FwRepo.load(ctx); runCatching { FwRepo.sync(ctx) } } // silent throttled check + background prefetch
+                LaunchedEffect(Unit) {
+                    FwRepo.load(ctx); runCatching { FwRepo.sync(ctx) } // silent throttled check + background prefetch
+                    CompanionCache.fwVersion?.let { if (FwRepo.updateAvailable(ctx, it)) CaptureAlerts.notifyFirmwareUpdate(ctx, FwRepo.latestTag ?: "") }
+                }
+                LaunchedEffect(Unit) { runCatching { AppUpdate.check(ctx) } } // app self-update check (GitHub latest release)
+                // Keep the persistent notification's connection line (line 2) live as BLE/USB changes.
+                LaunchedEffect(fle.conn, UsbLink.usbConnected) { CaptureAlerts.refresh(ctx) }
+                // Flipper firmware update available -> notify on the "Updates" channel (clears when up to date).
+                LaunchedEffect(CompanionCache.fwVersion) {
+                    val installed = CompanionCache.fwVersion
+                    if (installed != null && FwRepo.updateAvailable(ctx, installed)) CaptureAlerts.notifyFirmwareUpdate(ctx, FwRepo.latestTag ?: "")
+                    else CaptureAlerts.clearFirmwareUpdate(ctx)
+                }
                 androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                     FoxApp(fle, onConnect, onExit = { finish() })
                     FoxGateDialogs(fle) // FoxFW v2.1+ / companion-IO gate on connect
@@ -162,49 +200,92 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun SplashScreen() {
-    androidx.compose.foundation.layout.Box(
+    val foxA = remember { androidx.compose.animation.core.Animatable(0f) }
+    val foxY = remember { androidx.compose.animation.core.Animatable(14f) }
+    val titleA = remember { androidx.compose.animation.core.Animatable(0f) }
+    val titleY = remember { androidx.compose.animation.core.Animatable(14f) }
+    val quoteA = remember { androidx.compose.animation.core.Animatable(0f) }
+    val quoteY = remember { androidx.compose.animation.core.Animatable(14f) }
+    val barA = remember { androidx.compose.animation.core.Animatable(0f) }
+    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        val rise = androidx.compose.animation.core.tween<Float>(500, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+        launch { foxA.animateTo(1f, androidx.compose.animation.core.tween(500)) }
+        foxY.animateTo(0f, rise)
+        kotlinx.coroutines.delay(150)
+        launch { titleA.animateTo(1f, androidx.compose.animation.core.tween(500)) }
+        titleY.animateTo(0f, rise)
+        kotlinx.coroutines.delay(150)
+        launch { quoteA.animateTo(1f, androidx.compose.animation.core.tween(500)) }
+        launch { barA.animateTo(1f, androidx.compose.animation.core.tween(500)) }
+        quoteY.animateTo(0f, rise)
+        progress.animateTo(1f, androidx.compose.animation.core.tween(3100, easing = androidx.compose.animation.core.LinearEasing))
+    }
+
+    androidx.compose.foundation.layout.BoxWithConstraints(
         Modifier.fillMaxSize().background(
             androidx.compose.ui.graphics.Brush.radialGradient(
-                listOf(androidx.compose.ui.graphics.Color(0xFF1B1522), Fox.page), radius = 1500f
+                listOf(androidx.compose.ui.graphics.Color(0xFF241A3A), Fox.page), radius = 1500f
             )
         ),
         contentAlignment = Alignment.Center,
     ) {
+        val screenH = maxHeight
+        val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "shine")
+        val shineT by inf.animateFloat(
+            0f, 1f,
+            androidx.compose.animation.core.infiniteRepeatable(
+                androidx.compose.animation.core.tween(2800, easing = androidx.compose.animation.core.LinearEasing),
+                androidx.compose.animation.core.RepeatMode.Restart,
+            ),
+            label = "shineT",
+        )
+
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            com.foxfw.companion.ui.FoxLogo(150.dp)
-            com.foxfw.companion.ui.GradientText("FOXFW 2.1", fontSize = 30)
-            Text("CUSTOM FIRMWARE", color = Fox.muted, fontFamily = FoxMono, fontSize = 10.sp, letterSpacing = 5.sp)
+            com.foxfw.companion.ui.FoxLogo(150.dp, Modifier.offset(y = foxY.value.dp).alpha(foxA.value))
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.offset(y = titleY.value.dp).alpha(titleA.value),
+            ) {
+                com.foxfw.companion.ui.GradientText("FOXFW 2.1", fontSize = 30)
+                Text("CUSTOM FIRMWARE", color = Fox.muted, fontFamily = FoxMono, fontSize = 10.sp, letterSpacing = 5.sp)
+            }
+            androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
             Text(
-                "“The one without limits knows not how to push them.”",
+                "THE EARLY BIRD GETS THE WORM,\nTHE EARLY FOX GETS THE BIRD.",
                 color = Fox.amber, fontFamily = FoxMono, fontSize = 10.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                 fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 lineHeight = 15.sp,
-                modifier = Modifier.padding(horizontal = 36.dp),
+                modifier = Modifier.padding(horizontal = 36.dp).offset(y = quoteY.value.dp).alpha(quoteA.value),
             )
-            LoadingBar()
+            androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
+            androidx.compose.foundation.layout.Box(
+                Modifier.width(124.dp).height(3.dp).alpha(barA.value)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp)).background(Fox.surface2)
+            ) {
+                androidx.compose.foundation.layout.Box(
+                    Modifier.fillMaxWidth(progress.value.coerceIn(0f, 1f)).height(3.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp)).background(Fox.gradient())
+                )
+            }
         }
-    }
-}
 
-@Composable
-private fun LoadingBar() {
-    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "load")
-    val x by t.animateFloat(
-        -1f, 1f,
-        androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.tween(1100, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            androidx.compose.animation.core.RepeatMode.Restart,
-        ),
-        label = "x",
-    )
-    androidx.compose.foundation.layout.Box(
-        Modifier.width(124.dp).height(3.dp)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp)).background(Fox.surface2)
-    ) {
         androidx.compose.foundation.layout.Box(
-            Modifier.fillMaxWidth(0.4f).height(3.dp).offset(x = (x.coerceIn(-1f, 1f) * 90).dp)
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp)).background(Fox.gradient())
+            Modifier.align(Alignment.TopStart).fillMaxWidth().height(48.dp)
+                .offset(y = (screenH + 48.dp) * shineT - 48.dp)
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(
+                            androidx.compose.ui.graphics.Color.Transparent,
+                            androidx.compose.ui.graphics.Color(0x269D6BFF),
+                            androidx.compose.ui.graphics.Color.Transparent,
+                        )
+                    )
+                )
         )
     }
 }
@@ -213,6 +294,9 @@ private fun LoadingBar() {
 fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
     var tab by remember { mutableStateOf(Tab.DEVICE) }
     var toolsTarget by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(GateNav.openFwUpdate) {
+        if (GateNav.openFwUpdate) { GateNav.openFwUpdate = false; tab = Tab.TOOLS; toolsTarget = "fwupdate" }
+    }
     var showExit by remember { mutableStateOf(false) }
     var showDisconnect by remember { mutableStateOf(false) }
     var toolsCategory by remember { mutableStateOf("general") }
@@ -241,6 +325,14 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
     LaunchedEffect(PsaOffload.requestNonce) {
         if (PsaOffload.requestNonce > 0) { tab = Tab.TOOLS; toolsTarget = "psa" }
     }
+    // A tapped capture notification jumps to the Decode tab (DecodeScreen then loads the capture).
+    LaunchedEffect(CaptureNav.openDecode) {
+        if (CaptureNav.openDecode > 0) tab = Tab.DECODE
+    }
+    // Re-assert the persistent status card on every page/tab change — if it was swiped away it comes
+    // back ASAP (it can't be made un-swipeable on One UI 7). A still-showing card just updates (silent).
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(tab) { CaptureAlerts.appOpened(ctx) }
 
     // Companion retry is MANUAL, never on a timer: an automatic probe would keep re-launching the
     // daemon on the Flipper and fight the user when they've deliberately closed it / moved to another
@@ -283,17 +375,31 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
     // Flipper's loader wheel each time you returned to DEVICE. Cleared on disconnect (protocols stays).
     LaunchedEffect(linked) {
         if (linked) {
-            if (CompanionCache.rx == null) {
-                val s = runCatching { sessionCli.receiverStatus() }.getOrNull()
-                if (s != null) {
-                    CompanionCache.rx = s
-                    if (CompanionCache.protocols == null) CompanionCache.protocols = s.protocols
+            // #351: one DEVINFO launch primes receiver status + device_info + power together and caches
+            // them session-wide, so landing on DEVICE reads the cache instead of firing a second wheel.
+            // Older firmware (no DEVINFO channel) falls back to the lightweight RXSTATUS.
+            if (CompanionCache.rx == null || CompanionCache.deviceDetail == null) {
+                val one = runCatching { sessionCli.deviceInfoOneShot() }.getOrNull()
+                if (one != null && one.deviceDetail.isNotEmpty()) {
+                    if (CompanionCache.rx == null) CompanionCache.rx = one.rx
+                    if (CompanionCache.protocols == null) CompanionCache.protocols = one.rx.protocols
+                    one.subs?.let { CompanionCache.savedSubs = it }
+                    one.wallpapers?.let { CompanionCache.wallpapers = it }
+                    CompanionCache.powerDetail = one.powerDetail
+                    CompanionCache.deviceDetail = one.deviceDetail   // set last: "welcome landed" signal for the DEVICE effects
+                } else if (CompanionCache.rx == null) {
+                    val s = runCatching { sessionCli.receiverStatus() }.getOrNull()
+                    if (s != null) {
+                        CompanionCache.rx = s
+                        if (CompanionCache.protocols == null) CompanionCache.protocols = s.protocols
+                    }
                 }
             }
-            // Hardware id + radio/BLE stack FW are static per device: pull them once over fast RPC
-            // (device_info) and keep them for the whole session.
-            if (CompanionCache.hw == null || CompanionCache.radioFw == null) {
-                val info = runCatching { (FlipperTransport.active ?: fle).deviceInfo() }.getOrNull()
+            // Hardware id + radio/BLE stack FW + FoxFW version are static per device: derive them from
+            // the cached one-shot device_info (or a one-time device_info RPC fallback) and keep them all session.
+            if (CompanionCache.hw == null || CompanionCache.radioFw == null || CompanionCache.fwVersion == null) {
+                val info = CompanionCache.deviceDetail
+                    ?: runCatching { (FlipperTransport.active ?: fle).deviceInfo() }.getOrNull()
                 if (info != null) {
                     fun k(name: String) = info.firstOrNull { it.first.lowercase().filter(Char::isLetterOrDigit) == name }?.second
                     val hwVer = k("hardwarever")
@@ -340,10 +446,11 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
                 .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
         ) {
             if (!EspImmersive.on) AppHeader(tab, tab == Tab.TOOLS && toolsTarget != null, fle, onConnect, { showDisconnect = true }, { tab = Tab.DEVICE }, toolsCategory, { toolsCategory = it }) { leaveTool() }
+            if (!EspImmersive.on) AppUpdateBanner()
             Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 Tab.DEVICE -> DeviceScreen(fle, onConnect, onDisconnect = { showDisconnect = true }, onOpenDecode = { tab = Tab.DECODE },
-                    onOpenSavedCaptures = { ArchiveNav.browsing = false; tab = Tab.ARCHIVE },
+                    onOpenSavedCaptures = { ArchiveNav.browsing = true; ArchiveNav.path = "/ext/subghz"; tab = Tab.ARCHIVE },
                     onOpenTool = { tid -> toolsCategory = "general"; toolsTarget = tid; tab = Tab.TOOLS })
                 Tab.DECODE -> DecodeScreen(onOpenTrimmer = { trimFromDecode = true; toolsCategory = "rf"; toolsTarget = "subghz_trim"; tab = Tab.TOOLS })
                 Tab.ARCHIVE -> ArchiveScreen()
@@ -542,16 +649,16 @@ private fun CatChip(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun CompanionBanner(pending: Int, retrying: Boolean, onRetry: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
-            .background(Fox.amber.copy(alpha = 0.13f))
+            .background(Fox.violet.copy(alpha = 0.13f))
             .padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Warning, null, tint = Fox.amber, modifier = Modifier.size(18.dp))
+        Icon(Icons.Outlined.Warning, null, tint = Fox.warn, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 "Unable to Access Companion App. Please return Flipper Zero to its DESKTOP to apply changes!",
-                color = Fox.amber, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp,
+                color = Fox.fg, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             if (pending > 0) {
@@ -567,14 +674,14 @@ private fun CompanionBanner(pending: Int, retrying: Boolean, onRetry: () -> Unit
         Box(
             Modifier
                 .clip(RoundedCornerShape(7.dp))
-                .background(Fox.amber.copy(alpha = if (retrying) 0.10f else 0.20f))
+                .background(Fox.violet.copy(alpha = if (retrying) 0.10f else 0.20f))
                 .clickableNoRipple { if (!retrying) onRetry() }
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 if (retrying) "…" else "RETRY",
-                color = Fox.amber, fontFamily = FoxMono, fontSize = 11.sp,
+                color = Fox.violet, fontFamily = FoxMono, fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp,
             )
         }
@@ -598,8 +705,8 @@ private fun FoxTabBar(selected: Tab, onSelect: (Tab) -> Unit) {
         Box(Modifier.width(tabW).offset(x = xOff), contentAlignment = Alignment.TopCenter) {
             Box(
                 Modifier.width(26.dp).height(3.dp).clip(RoundedCornerShape(2.dp))
-                    .background(Fox.amber)
-                    .drawBehind { drawCircle(Fox.amber.copy(alpha = 0.5f), radius = size.height) }
+                    .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Fox.amber, Fox.pink, Fox.violet)))
+                    .drawBehind { drawCircle(Fox.violet.copy(alpha = 0.55f), radius = size.height) }
             )
         }
         Row(

@@ -89,6 +89,7 @@ fun PandoraScreen(onClose: () -> Unit) {
             crackMsg = res.display
             val f = File(ctx.getExternalFilesDir(null), "${modelNames[model]}_code.txt")
             runCatching { f.writeText(res.display + "\n") }
+            FoxSaver.mirror(ctx, f, "pandora")
             status = "Recovered → ${res.display}  (saved ${f.name})"
             busy = false
         }
@@ -151,6 +152,7 @@ fun PandoraScreen(onClose: () -> Unit) {
             } else {
                 val f = File(ctx.getExternalFilesDir(null), "pandora_${PandoraNative.MODEL_NAMES[model]}_${label}_c$ctr.sub")
                 runCatching { f.writeText(sub) }
+                FoxSaver.mirror(ctx, f, "pandora")
                 subPath = f.absolutePath
                 status = "$label forged (counter $ctr) → ${frame.size}-byte frame. .sub saved."
             }
@@ -318,7 +320,7 @@ private fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier,
     Surface(
         modifier = modifier.clickable(enabled = enabled) { onClick() },
         shape = RoundedCornerShape(10.dp), color = bg,
-        border = BorderStroke(1.dp, if (selected) Fox.amber else Fox.line2)
+        border = BorderStroke(1.dp, if (selected) Fox.violet else Fox.line2)
     ) {
         Box(Modifier.padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
             Text(text, color = fg, fontFamily = FoxMono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

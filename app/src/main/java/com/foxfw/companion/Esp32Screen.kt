@@ -428,7 +428,7 @@ private fun Esp32ScreenBody(onClose: () -> Unit, refreshing: Boolean, onReload: 
                             "This board has official Fox ESP32 Firmware installed.")
                         EspDetect.NONFOX -> PillSpec("NON-FOXFW", Fox.live, Fox.liveDim,
                             "This board does NOT contain Fox ESP32 Firmware and may not function as expected.")
-                        EspDetect.ERROR -> PillSpec("ERROR", Fox.amber, Fox.amberDim,
+                        EspDetect.ERROR -> PillSpec("ERROR", Fox.crit, Fox.crit.copy(alpha = 0.16f),
                             "There was an error detecting the board, please reconnect.")
                         EspDetect.PENDING -> PillSpec("DETECTING…", Fox.muted, Fox.line,
                             "Still identifying the board — give it a moment.")
@@ -702,7 +702,7 @@ internal fun CmdChip(cmd: Esp32.Cmd, onClick: () -> Unit) {
 @Composable
 internal fun MBtn(text: String, modifier: Modifier = Modifier, accent: Boolean = false, onClick: () -> Unit) {
     Box(modifier.clip(RoundedCornerShape(11.dp)).background(if (accent) Fox.amberDim else Fox.surface2)
-        .border(1.dp, if (accent) Fox.amber else Fox.line, RoundedCornerShape(11.dp)).clickable { onClick() }.padding(vertical = 11.dp, horizontal = 12.dp),
+        .border(1.dp, if (accent) Fox.violet else Fox.line, RoundedCornerShape(11.dp)).clickable { onClick() }.padding(vertical = 11.dp, horizontal = 12.dp),
         contentAlignment = Alignment.Center) { Text(text, color = if (accent) Fox.amber else Fox.fg, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
 }
 

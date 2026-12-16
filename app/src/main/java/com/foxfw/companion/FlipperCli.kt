@@ -23,8 +23,16 @@ class FlipperCli {
         const val DIR = "/ext/apps_data/fox_companion"
         const val CMD = "$DIR/cmd.txt"
         const val OUT = "$DIR/out.txt"
+        const val WELCOME = "$DIR/welcome.txt"
         const val STOP = "$DIR/stop"
+        const val HB = "$DIR/hb"
         const val DEFAULT_CAPTURE_MS = 2500
+
+        // Only one companion daemon command can run at a time (it holds the Flipper loader
+        // lock). Serialize EVERY FlipperCli instance app-wide through this one lock so commands
+        // from different screens (Darkside, FM11, Tag Maker) and the background status poll can
+        // never overlap and desync the RPC session.
+        private val daemonLock = Mutex()
     }
 
     private var lineCb: ((String) -> Unit)? = null
@@ -40,20 +48,25 @@ class FlipperCli {
      * busy (another app is open on the Flipper) — nothing is left running — and we surface that as
      * access-denied instead of hanging.
      */
-    private suspend fun oneShot(link: FlipperLink, line: String, captureMs: Int, report: Boolean = true): String? {
-        link.storageMkdir(DIR)
-        link.storageDelete(OUT, false)
-        if (!link.storageWrite(CMD, "$line\n$captureMs\n".toByteArray(Charsets.UTF_8))) return null
-        if (!link.appStart(FAP, DIR)) { if (report) CompanionLink.report(false); return null }  // loader busy
-        var waited = 0
-        while (waited < captureMs + 6000) {
-            delay(400); waited += 400
-            val out = link.storageRead(OUT)
-            if (out != null) { if (report) CompanionLink.report(true); return String(out, Charsets.UTF_8) }
+    private suspend fun oneShot(link: FlipperLink, line: String, captureMs: Int, report: Boolean = true, outFile: String = OUT): String? =
+        daemonLock.withLock {
+            link.storageMkdir(DIR)
+            link.storageDelete(outFile, false)
+            if (!link.storageWrite(CMD, "$line\n$captureMs\n".toByteArray(Charsets.UTF_8))) return@withLock null
+            if (!link.appStart(FAP, DIR)) { if (report) CompanionLink.report(false); return@withLock null }  // loader busy
+            var waited = 0
+            while (waited < captureMs + 6000) {
+                delay(400); waited += 400
+                val out = link.storageRead(outFile)
+                if (out != null) {
+                    if (report) CompanionLink.report(true)
+                    if (outFile != OUT) link.storageDelete(outFile, false)   // welcome.txt: read then delete on the Flipper too
+                    return@withLock String(out, Charsets.UTF_8)
+                }
+            }
+            if (report) CompanionLink.report(false)   // launched but no reply in time
+            null
         }
-        if (report) CompanionLink.report(false)   // launched but no reply in time
-        return null
-    }
 
     /**
      * Send one Flipper CLI [command] and feed each reply line to the [onLine] callback. Serialized so
@@ -81,6 +94,14 @@ class FlipperCli {
         }
     }
 
+    /** Like [exchange] but reads a named daemon out-file (e.g. welcome.txt) instead of out.txt. */
+    private suspend fun exchangeFile(line: String, captureMs: Int, outFile: String): String? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val link = FlipperTransport.active ?: return@withContext null
+            oneShot(link, line, captureMs, outFile = outFile)
+        }
+    }
+
     /** Like [exchange] but never touches the companion access banner / command bank — for per-command
      *  relays (e.g. ESP32) where a no-reply is a normal, local outcome shown in the console, not a
      *  config-sync failure that should pop the global banner. */
@@ -104,6 +125,89 @@ class FlipperCli {
             field("sd_total_kb")?.toLongOrNull(),
         )
     }
+
+    /**
+     * #329 one-shot DEVICE page: the daemon DEVINFO channel returns device_info + `info power` +
+     * the RXSTATUS bundle in a single reply (one companion launch = one loader-wheel), split by
+     * ===device_info=== / ===power=== / ===rxstatus=== markers. Returns null if the channel isn't
+     * understood (older firmware) so the caller can fall back to the per-call RPC path.
+     */
+    suspend fun deviceInfoOneShot(captureMs: Int = 6000): DeviceInfoOneShot? {
+        // #356: one WELCOME launch -> welcome.txt carries device_info + power + rxstatus + counts.
+        // null (unknown channel on other/old firmware, or no file in time) -> callers fall back to RPC.
+        val out = exchangeFile("WELCOME", captureMs, WELCOME) ?: return null
+        fun section(name: String): String {
+            val tag = "===$name==="
+            val start = out.indexOf(tag)
+            if (start < 0) return ""
+            val from = start + tag.length
+            val next = out.indexOf("===", from)
+            return if (next < 0) out.substring(from) else out.substring(from, next)
+        }
+        fun kv(block: String): List<Pair<String, String>> =
+            block.lineSequence().mapNotNull { line ->
+                val i = line.indexOf(':')
+                if (i <= 0) return@mapNotNull null
+                val k = line.substring(0, i).trim()
+                val v = line.substring(i + 1).trim()
+                if (k.isEmpty()) null else k to v
+            }.toList()
+        val dev = kv(section("device_info"))
+        val pwr = kv(section("power"))
+        val rxBlock = section("rxstatus")
+        fun field(k: String) = Regex("$k=(\\w+)").find(rxBlock)?.groupValues?.get(1)
+        // If neither device keys nor the rxstatus line came back, the channel was not handled.
+        if (dev.isEmpty() && field("cc1101") == null) return null
+        val rx = ReceiverStatus(
+            field("cc1101") ?: "wait",
+            field("esp32") ?: "wait",
+            field("protocols")?.toIntOrNull(),
+            field("apps")?.toIntOrNull(),
+            field("sd_used_kb")?.toLongOrNull(),
+            field("sd_total_kb")?.toLongOrNull(),
+        )
+        val countsBlock = section("counts")
+        fun count(k: String) = Regex("$k=(\\d+)").find(countsBlock)?.groupValues?.get(1)?.toIntOrNull()
+        return DeviceInfoOneShot(dev, pwr, rx, count("subs"), count("wallpapers"))
+    }
+
+    /**
+     * Continuous streaming (task #251): launch the daemon's CLISTREAM channel once — it runs
+     * `subghz rx_foxden` resident and appends each <FOXRX cnt=N> block to out.txt live — then the
+     * caller polls [streamReadOut], sends [streamHeartbeat] every couple of seconds, and ends it
+     * with [streamStop]. The heartbeat is the force-close backstop: if the app dies the daemon
+     * stops rx_foxden on its own after the beats go stale. Not mutex-guarded: the listener service
+     * is the single owner of the stream for its lifetime.
+     */
+    suspend fun streamStart(command: String): Boolean = withContext(Dispatchers.IO) {
+        val link = FlipperTransport.active ?: return@withContext false
+        link.storageMkdir(DIR)
+        link.storageDelete(OUT, false)
+        link.storageDelete(STOP, false)
+        link.storageDelete(HB, false)
+        link.appStartSafe(FAP, command)
+    }
+
+    suspend fun streamReadOut(): String? = withContext(Dispatchers.IO) {
+        val link = FlipperTransport.active ?: return@withContext null
+        link.storageRead(OUT)?.let { String(it, Charsets.UTF_8) }
+    }
+
+    suspend fun streamHeartbeat() {
+        withContext(Dispatchers.IO) {
+            FlipperTransport.active?.storageWrite(HB, byteArrayOf('x'.code.toByte()))
+        }
+    }
+
+    suspend fun streamStop() {
+        withContext(Dispatchers.IO) {
+            FlipperTransport.active?.storageWrite(STOP, byteArrayOf('x'.code.toByte()))
+            // Stamp when the resident fox_cli_stream FAP was told to stop so FlipperRf.freeLoader() can
+            // wait out its fixed drain + loader unload before a TX appStart (else the TX fires into a
+            // still-held loader and reports "didn't transmit").
+            CaptureListener.streamStopAt = System.currentTimeMillis()
+        }
+    }
 }
 
 /**
@@ -118,4 +222,12 @@ data class ReceiverStatus(
     val apps: Int? = null,
     val sdUsedKb: Long? = null,
     val sdTotalKb: Long? = null,
+)
+
+data class DeviceInfoOneShot(
+    val deviceDetail: List<Pair<String, String>>,
+    val powerDetail: List<Pair<String, String>>,
+    val rx: ReceiverStatus,
+    val subs: Int? = null,
+    val wallpapers: Int? = null,
 )

@@ -4,7 +4,7 @@ package com.foxfw.companion
  * "What's on my SD" — recursively scans /ext/subghz and classifies every .sub by its flipper_format
  * `Protocol:` header (no demod needed for decoded captures). Small files are read+parsed; large ones
  * are almost always RAW captures and are bucketed by size without a slow full read. An optional
- * deep-decode pass runs the on-phone arke engine over the RAW files to name them. Pure RPC + on-phone.
+ * deep-decode pass runs the native decoder over the RAW files to name them. Pure RPC + on-phone.
  */
 object SdInventory {
     private const val READ_CAP = 8192          // files <= this are read+parsed; larger => "RAW capture"
@@ -70,13 +70,13 @@ object SdInventory {
         }
     }
 
-    /** Deep-decode the RAW captures with the arke engine; returns make/protocol -> count of what it named. */
+    /** Deep-decode the RAW captures with the native decoder; returns make/protocol -> count of what it named. */
     suspend fun deepDecode(ble: FlipperBle, rawPaths: List<String>, onProgress: (done: Int, total: Int) -> Unit): List<Pair<String, Int>> {
         val found = HashMap<String, Int>()
         rawPaths.forEachIndexed { i, p ->
             onProgress(i, rawPaths.size)
             val data = ble.storageRead(p) ?: return@forEachIndexed
-            val (frames, _) = ArkeEngine.decode(String(data))
+            val (frames, _) = FobEngine.decode(String(data))
             if (frames.isEmpty()) found["(undecoded)"] = (found["(undecoded)"] ?: 0) + 1
             else for (f in frames) found[f.make] = (found[f.make] ?: 0) + 1
         }

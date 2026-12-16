@@ -24,14 +24,17 @@ object FlipperRf {
     private const val DIR = "/ext/apps_data/fox_companion"
     private const val FAP = "/ext/apps/System/fox_android_companion.fap"
     private const val TX_SUB = "$DIR/tx.sub"
+    private const val PRESET_BIN = "$DIR/preset.bin"   // app-written custom CC1101 preset blob (#258)
     private const val RX_SUB = "$DIR/rx.sub"
     private const val RX_MARK = "$DIR/rx_live.txt"   // FAP writes this the instant recording starts
     private const val RX_STOP = "$DIR/rx_stop.txt"   // app drops this to end a record early (Stop button)
     private const val STATUS = "$DIR/io_status.txt"
+    private const val CLISTREAM_STOP = "$DIR/stop"   // RXCONT/CLISTREAM resident-FAP stop flag (== FlipperCli.STOP / firmware FOX_STOP)
+    private const val FAP_STREAM_EXIT_MS = 3500L   // resident fox_cli_stream FAP: fixed ~2000ms drain + cli_shell_join + loader unload after its stop flag, before the loader frees for a TX appStart
     private const val PROTO_SUB = "/ext/subghz/fox_fob.sub" // Route-B keyed .sub for ProtoPirate (F3)
     private const val SPEC = "$DIR/spec.txt"
 
-    const val AM270 = 0; const val AM650 = 1; const val FM238 = 2; const val FM476 = 3
+    const val AM270 = 0; const val AM650 = 1; const val FM238 = 2; const val FM476 = 3; const val CUSTOM = 5
 
     /** Diagnostic breadcrumb from the last specAn() call — surfaced in the Spectrum Analyzer UI. */
     @Volatile var lastSpecDiag: String = ""
@@ -54,20 +57,68 @@ object FlipperRf {
      * then back any open menu out to the desktop. Idempotent/harmless when nothing is running.
      */
     private suspend fun freeLoader(l: FlipperLink) {
-        l.storageWrite(SPEC_STOP, byteArrayOf('x'.code.toByte())) // halt a resident continuous sweep
-        delay(250)                                                // let it notice the flag and exit
-        l.returnToDesktop()                                       // back any menu out to the desktop
+        l.storageWrite(SPEC_STOP, byteArrayOf('x'.code.toByte()))      // halt a resident continuous sweep
+        l.storageWrite(CLISTREAM_STOP, byteArrayOf('x'.code.toByte())) // halt a resident RXCONT (CLISTREAM) stream
+        // A resident fox_cli_stream FAP needs a FIXED ~2000ms drain + cli_shell_join + loader unload to
+        // free the loader after its stop flag lands. Launch the TX FAP before then and appStart
+        // false-succeeds into a held loader -> no io_status -> "didn't transmit". If a stream was stopped
+        // within the last FAP_STREAM_EXIT_MS (a listen paused for this TX, or one stopped moments ago),
+        // wait out the remainder so the loader is genuinely free; no recent stream => just a short settle.
+        val since = System.currentTimeMillis() - CaptureListener.streamStopAt
+        if (since in 0 until FAP_STREAM_EXIT_MS) delay(FAP_STREAM_EXIT_MS - since) else delay(250)
+        l.returnToDesktop()                                            // back any menu out to the desktop
+    }
+
+    /** Live continuous-RX (CaptureListener's RXCONT FAP) holds the loader, so a TX launched while it
+     *  runs false-succeeds (NotTransmitted). Raise the hand-off flag and wait for the RX loop to stop
+     *  its stream and go idle before launching the TX FAP. Returns true if a listen was running. */
+    private suspend fun pauseLiveRx(): Boolean {
+        if (!CaptureListener.active) return false
+        CaptureListener.txHold = true
+        var w = 0
+        while (!CaptureListener.rxIdle && w < 2500) { delay(50); w += 50 }
+        // rxIdle means the RX loop stopped the stream (and stamped CaptureListener.streamStopAt). The wait
+        // for the resident fox_cli_stream FAP to drain + unload + free the loader happens in freeLoader()
+        // off that timestamp, so a just-stopped listen is covered the same way as a paused one.
+        return true
+    }
+
+    /** Release the hand-off so the listener relaunches its RXCONT stream after the TX. */
+    private fun resumeLiveRx(wasLive: Boolean) {
+        if (wasLive) { CaptureListener.rxIdle = false; CaptureListener.txHold = false }
     }
 
     /** Write the .sub to the Flipper and TX it live via CC1101; returns the real op result. */
-    suspend fun tx(subText: String, freqHz: Int, dev: Int, preset: Int = AM650): TxResult {
-        val l = FlipperTransport.active ?: return TxResult.NotConnected
+    suspend fun tx(subText: String, freqHz: Int, dev: Int, preset: Int = AM650, custom: ByteArray? = null): TxResult {
+        CaptureAlerts.setTransmitting(FoxApplication.instance, true)
+        val hadLive = pauseLiveRx()   // free the loader if a continuous listen is running
+        try {
+            val l = FlipperTransport.active ?: return TxResult.NotConnected
+            l.storageMkdir(DIR)
+            freeLoader(l)
+            if (custom != null) l.storageWrite(PRESET_BIN, custom)   // custom modulation preset (#258)
+            l.storageDelete(STATUS)
+            if (!l.storageWrite(TX_SUB, subText.toByteArray())) return TxResult.NotConnected
+            if (!l.appStartSafe(FAP, "TX $TX_SUB $freqHz $dev $preset")) return TxResult.NotConnected
+            return txResultFromStatus(true, awaitStatus(l))
+        } finally {
+            resumeLiveRx(hadLive)     // let the listener resume RXCONT
+            CaptureAlerts.setTransmitting(FoxApplication.instance, false)
+        }
+    }
+
+    /** TX with a [FoxPreset] — writes its custom register blob (if any) and uses the right FAP index. */
+    suspend fun tx(subText: String, freqHz: Int, dev: Int, p: FoxPreset): TxResult =
+        tx(subText, freqHz, dev, p.idx, p.custom)
+
+    /** Write a custom preset's register blob to the FAP's preset.bin. Used by the continuous RXCONT
+     *  stream, which launches the FAP itself (via FlipperCli) rather than through tx()/rx(). No-op for
+     *  a standard preset (custom == null). */
+    suspend fun writeCustomPreset(custom: ByteArray?) {
+        val l = FlipperTransport.active ?: return
+        if (custom == null) return
         l.storageMkdir(DIR)
-        freeLoader(l)
-        l.storageDelete(STATUS)
-        if (!l.storageWrite(TX_SUB, subText.toByteArray())) return TxResult.NotConnected
-        if (!l.appStartSafe(FAP, "TX $TX_SUB $freqHz $dev $preset")) return TxResult.NotConnected
-        return txResultFromStatus(true, awaitStatus(l))
+        l.storageWrite(PRESET_BIN, custom)
     }
 
     /**
@@ -80,10 +131,11 @@ object FlipperRf {
      * bounded timeout, so capture still works (just without the precise alignment).
      */
     suspend fun rx(freqHz: Int, dev: Int, ms: Int, preset: Int = AM650, rssiDbm: Int = -65,
-                   onStarted: (() -> Unit)? = null): String? {
+                   onStarted: (() -> Unit)? = null, custom: ByteArray? = null): String? {
         val l = FlipperTransport.active ?: run { lastRxDiag = "no link"; return null }
         l.storageMkdir(DIR)
         freeLoader(l)
+        if (custom != null) l.storageWrite(PRESET_BIN, custom)   // custom modulation preset (#258)
         l.storageDelete(RX_SUB)
         l.storageDelete(STATUS)
         l.storageDelete(RX_MARK)   // clear any stale "recording live" marker
@@ -195,7 +247,7 @@ object FlipperRf {
     }
 
     /**
-     * Push the app-bundled fox_subghz_io.fap to the Flipper SD so the helper FAP always matches this
+     * Push the app-bundled fox_android_companion.fap to the Flipper SD so the companion app matches this
      * build (fixes "FAP launched but wrote nothing" = an old FAP without SWEEP/continuous support).
      * Verifies by reading the size back. Returns a short status for the UI.
      */
@@ -261,8 +313,34 @@ object FlipperRf {
         }
     }
 
+    /** Replay-only RAW preparer. A multi-press field capture (a "close x5" sub decodes to several
+     *  entries) replayed verbatim sends ALL presses plus seconds of dead air + trailing noise — ~18s on
+     *  the real x5, far past the FAP's 8s TX cap, so it stalls (TxStalled / -5). Replaying one captured
+     *  transmission is what's wanted (and for a rolling code replay is moot — the forge buttons are the
+     *  tool). So keep only the FIRST signal burst (durations up to the first gap beyond -truncateUs) and
+     *  clamp any over-long pulse/gap to +/-clampUs (handles a leading RSSI-open high + stray noise). A
+     *  clean single capture (one burst, small gaps) passes through essentially whole. Defensive: returns
+     *  the original on any parse issue. */
+    fun clampRawGapsForReplay(subText: String, clampUs: Int = 150000, truncateUs: Int = 100000): String = runCatching {
+        if (!subText.contains("RAW_Data")) return subText
+        val nums = ArrayList<Int>()
+        subText.lineSequence().forEach { line ->
+            val m = Regex("^RAW_Data:\\s*(.*)$").find(line) ?: return@forEach
+            m.groupValues[1].trim().split(Regex("\\s+")).forEach { t -> t.toIntOrNull()?.let { nums.add(it) } }
+        }
+        if (nums.isEmpty()) return subText
+        var end = nums.size
+        for (i in nums.indices) { if (nums[i] < -truncateUs) { end = i; break } }
+        val burst = if (end > 0) nums.subList(0, end) else nums
+        val use = if (burst.any { kotlin.math.abs(it) in 1..1999 }) burst else nums
+        val clamped = use.map { v -> if (v > clampUs) clampUs else if (v < -clampUs) -clampUs else v }
+        val header = subText.lineSequence().filter { !it.startsWith("RAW_Data:") }.joinToString("\n").trimEnd()
+        val body = clamped.chunked(512).joinToString("\n") { "RAW_Data: " + it.joinToString(" ") }
+        "$header\n$body\n"
+    }.getOrDefault(subText)
+
     /** Poll io_status.txt (written by the FAP at op end) until present or timeout. */
-    private suspend fun awaitStatus(l: FlipperLink, timeoutMs: Int = 6000): String? {
+    private suspend fun awaitStatus(l: FlipperLink, timeoutMs: Int = 12000): String? {
         var waited = 0
         while (waited < timeoutMs) {
             val d = l.storageRead(STATUS)

@@ -156,7 +156,7 @@ class FlipperBle(private val app: Context) : FlipperLink {
 
     /** Fully linked (subscriptions done): stop the watchdog and clear any help box (auto-dismiss on a
      *  late success). */
-    private fun onLinkReady() { conn = Conn.CONNECTED; cancelConnectWatchdog(); linkHelp = null }
+    private fun onLinkReady() { conn = Conn.CONNECTED; cancelConnectWatchdog(); linkHelp = null; FoxExtMirror.onConnected(app, this) }
 
     /** UI dismissed the help box (chose to keep trying / close). Connection attempts are unaffected. */
     fun dismissLinkHelp() { linkHelp = null }

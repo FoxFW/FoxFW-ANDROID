@@ -78,21 +78,21 @@ private fun savedSubs(ctx: android.content.Context): List<File> =
 private fun subFreqHz(text: String): Int =
     text.lineSequence().firstOrNull { it.startsWith("Frequency:") }?.substringAfter(":")?.trim()?.toIntOrNull() ?: 433920000
 
-// ================= KeeLoq Crack (decode a .sub via ArkeEngine) =================
+// ================= KeeLoq Crack (decode a .sub via FobEngine) =================
 @Composable
 fun KeeLoqCrackScreen(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     var sub by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf(if (ArkeEngine.available) "Paste a Flipper .sub (or load a saved one) and Crack." else "Decoder engine not started.") }
-    var frames by remember { mutableStateOf<List<ArkeEngine.Frame>>(emptyList()) }
+    var status by remember { mutableStateOf(if (FobEngine.available) "Paste a Flipper .sub (or load a saved one) and Crack." else "Decoder engine not started.") }
+    var frames by remember { mutableStateOf<List<FobEngine.Frame>>(emptyList()) }
     val connected = FlipperRf.connected
     var forgeBtn by remember { mutableStateOf(-1) }
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 2.dp, 16.dp, 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ToolHeader("KeeLoq Crack", "DECODE / RECOVER — ${ArkeEngine.decoderCount()} decoders", busy, onClose)
+        ToolHeader("KeeLoq Crack", "DECODE / RECOVER — ${FobEngine.decoderCount()} decoders", busy, onClose)
         FoxCard { Column {
             Eyebrow("Capture (.sub)"); Spacer(Modifier.height(6.dp))
             OutlinedTextField(sub, { sub = it }, Modifier.fillMaxWidth().heightIn(min = 90.dp),
@@ -108,10 +108,10 @@ fun KeeLoqCrackScreen(onClose: () -> Unit) {
                 }
             }
         } }
-        TxButton(if (busy) "Cracking…" else "Crack / Decode", !busy && ArkeEngine.available && sub.isNotBlank()) {
+        TxButton(if (busy) "Cracking…" else "Crack / Decode", !busy && FobEngine.available && sub.isNotBlank()) {
             busy = true; status = "Decoding…"; frames = emptyList()
             scope.launch {
-                val (fr, err) = withContext(Dispatchers.Default) { ArkeEngine.decode(sub) }
+                val (fr, err) = withContext(Dispatchers.Default) { FobEngine.decode(sub) }
                 frames = fr
                 status = err ?: if (fr.isEmpty()) "No protocol matched." else "${fr.size} frame(s) decoded."
                 busy = false
@@ -147,7 +147,7 @@ fun KeeLoqCrackScreen(onClose: () -> Unit) {
             TxButton(if (busy) "Working…" else "⚡ Forge next code & TX", !busy && connected && sub.isNotBlank()) {
                 busy = true; status = "Forging next code…"
                 scope.launch {
-                    val f = withContext(Dispatchers.Default) { ArkeEngine.Keeloq.forge(sub, forgeBtn, -1) }
+                    val f = withContext(Dispatchers.Default) { FobEngine.Keeloq.forge(sub, forgeBtn, -1) }
                     if (f.ok && f.sub != null) {
                         val r = FlipperRf.tx(f.sub, f.freqHz, FlipperRf.txDevice, FlipperRf.AM650)
                         status = if (r.ok) "⚡ Sent next code · ${f.mf} · btn 0x${f.btn.toString(16)} · cnt ${f.cnt}" else "TX failed: ${r.label}"
@@ -181,15 +181,15 @@ fun SignalGenScreen(onClose: () -> Unit) {
     var status by remember { mutableStateOf(if (connected) "Replay a capture, or generate a gate attack." else "Connect the Flipper (Device tab) to transmit.") }
 
     // --- generator state (fixed-code gate protocols via the bridged barriers engine) ---
-    val protos = remember { ArkeEngine.Barriers.protocols() }
+    val protos = remember { FobEngine.Barriers.protocols() }
     var proto by remember { mutableStateOf(protos.firstOrNull()) }
     var pickOpen by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf("debruijn") }
     var codeTxt by remember { mutableStateOf("") }
     var freqIdx by remember { mutableStateOf(0) }
-    var presetSel by remember { mutableStateOf(FlipperRf.AM650) }
+    var presetPos by remember { mutableStateOf(0) }   // index into FoxPresets.ALL (#258 full list)
     val freqs = listOf("433.92" to 433920000, "315" to 315000000, "868.35" to 868350000, "915" to 915000000)
-    val presets = listOf("AM650" to FlipperRf.AM650, "AM270" to FlipperRf.AM270, "FM238" to FlipperRf.FM238, "FM476" to FlipperRf.FM476)
+    // modulation uses the full FoxPresets list (#258)
 
     fun generateTx() {
         val pr = proto ?: return
@@ -199,14 +199,14 @@ fun SignalGenScreen(onClose: () -> Unit) {
             val freq = freqs[freqIdx].second
             val sub = withContext(Dispatchers.Default) {
                 when (mode) {
-                    "brute" -> ArkeEngine.Barriers.bruteSub(pr.name, freq)
-                    "single" -> ArkeEngine.Barriers.oneSub(pr.name, codeTxt.trim().removePrefix("0x").toIntOrNull(16) ?: codeTxt.trim().toIntOrNull() ?: 0, freq)
-                    else -> ArkeEngine.Barriers.debruijnSub(pr.name, freq)
+                    "brute" -> FobEngine.Barriers.bruteSub(pr.name, freq)
+                    "single" -> FobEngine.Barriers.oneSub(pr.name, codeTxt.trim().removePrefix("0x").toIntOrNull(16) ?: codeTxt.trim().toIntOrNull() ?: 0, freq)
+                    else -> FobEngine.Barriers.debruijnSub(pr.name, freq)
                 }
             }
             if (sub == null) { status = "✗ ${pr.name}: can't $mode this one (code space too large — use Single)."; busy = false; return@launch }
             status = "Transmitting ${pr.name} ($mode, ${sub.length / 1024} KB)…"
-            val r = FlipperRf.tx(sub, freq, FlipperRf.txDevice, presetSel)
+            val r = FlipperRf.tx(sub, freq, FlipperRf.txDevice, FoxPresets.byPos(presetPos))
             status = if (r.ok) "✓ Sent ${pr.name} ($mode)." else "✗ TX ${r.label}."
             busy = false
         }
@@ -239,7 +239,7 @@ fun SignalGenScreen(onClose: () -> Unit) {
             Eyebrow("Frequency")
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) { freqs.forEachIndexed { i, fp -> GenChip(fp.first, freqIdx == i) { freqIdx = i } } }
             Eyebrow("Modulation")
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) { presets.forEach { pp -> GenChip(pp.first, presetSel == pp.second) { presetSel = pp.second } } }
+            PickDropdown(FoxPresets.LABELS, presetPos) { presetPos = it }
             Eyebrow("TX radio")
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 GenChip("Int", FlipperRf.txDevice == FlipperRf.DEV_INT) { FlipperRf.txDevice = FlipperRf.DEV_INT }
@@ -275,7 +275,7 @@ fun SignalGenScreen(onClose: () -> Unit) {
                 }
             }
         } }
-        FoxCard { Text(status, color = if (status.startsWith("✗")) Fox.amber else Fox.muted, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp) }
+        FoxCard { Text(status, color = if (status.startsWith("✗")) Fox.crit else Fox.muted, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp) }
     }
 }
 
@@ -316,26 +316,9 @@ fun FreqAnalyzerScreen(onClose: () -> Unit) {
     val avgCnt = remember { HashMap<Int, Int>() }
     var peak by remember { mutableStateOf<SpecPoint?>(null) }
     var status by remember { mutableStateOf(if (connected) "Pick a band, then Live or Single." else "Connect the Flipper (Device tab) first.") }
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    var deploying by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf(false) }
 
     fun reset() { live = emptyList(); maxR.clear(); avgR.clear(); avgSum.clear(); avgCnt.clear(); peak = null }
-
-    fun updateFap() {
-        if (!FlipperRf.connected) { status = "Flipper not connected."; return }
-        if (deploying) return
-        deploying = true; status = "Pushing fox_subghz_io.fap to the Flipper…"
-        scope.launch {
-            val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { ctx.assets.open("fox_android_companion.fap").readBytes() }.getOrNull()
-            }
-            if (bytes == null) { deploying = false; status = "FAP asset missing from the app."; return@launch }
-            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FlipperRf.deployFap(bytes) }
-            deploying = false
-            status = "FAP update: $res" + if (res.endsWith("OK")) " — now tap Single/Live." else "."
-        }
-    }
 
     suspend fun oneSweep(): Boolean {
         val b = specBands[bandIdx]
@@ -450,9 +433,7 @@ fun FreqAnalyzerScreen(onClose: () -> Unit) {
             }
         } }
         if (live.isNotEmpty()) SpectrumChart(live, maxR, avgR, peak, specBands[bandIdx])
-        FoxCard { Text(status, color = if (status.contains("failed") || status.contains("not connected") || status.contains("no data") || status.contains("busy")) Fox.amber else Fox.muted, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp) }
-        // Push the app-matched helper FAP to the Flipper (fixes "FAP launched but wrote nothing").
-        SpecChip(if (deploying) "Updating FAP…" else "⬆ Update Flipper FAP", false, Modifier.fillMaxWidth()) { updateFap() }
+        FoxCard { Text(status, color = if (status.contains("failed")) Fox.crit else if (status.contains("not connected") || status.contains("no data") || status.contains("busy")) Fox.violet else Fox.muted, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp) }
     }
 }
 
@@ -461,6 +442,7 @@ private fun SpecChip(label: String, selected: Boolean, modifier: Modifier = Modi
     androidx.compose.foundation.layout.Box(
         modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(9.dp))
             .background(if (selected) Fox.amber else Fox.surface2)
+            .border(1.5.dp, if (selected) Fox.violet else androidx.compose.ui.graphics.Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(9.dp))
             .clickable { onClick() }.padding(vertical = 9.dp),
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {

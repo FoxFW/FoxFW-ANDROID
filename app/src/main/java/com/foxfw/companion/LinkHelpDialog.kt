@@ -46,7 +46,7 @@ fun LinkHelpDialog(fle: FlipperBle) {
         LinkHelp.STALE_BOND -> AlertDialog(
             onDismissRequest = { fle.dismissLinkHelp() },
             containerColor = Fox.surface,
-            icon = { Icon(Icons.Outlined.Warning, null, tint = Fox.amber, modifier = Modifier.size(26.dp)) },
+            icon = { Icon(Icons.Outlined.Warning, null, tint = Fox.warn, modifier = Modifier.size(26.dp)) },
             title = { Text("Can't finish connecting", color = Fox.fg, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {

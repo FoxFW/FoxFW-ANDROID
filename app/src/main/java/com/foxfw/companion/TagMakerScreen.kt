@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,8 +70,16 @@ fun TagMakerScreen(onClose: () -> Unit) {
     var contactName by remember { mutableStateOf("Jane Doe") }
     var contactPhone by remember { mutableStateOf("+15551234567") }
     var contactEmail by remember { mutableStateOf("jane@example.com") }
+    var advanced by remember { mutableStateOf(false) }
+    val rawBlocks = remember { mutableStateListOf<String>() }
+    var rawKind by remember { mutableStateOf("") }
+    var mfcMagic by remember { mutableStateOf(false) }
+    val cli = remember { FlipperCli() }
+    var hfWriting by remember { mutableStateOf(false) }
+    var hfProgress by remember { mutableStateOf(0) }
+    var hfStatus by remember { mutableStateOf("") }
 
-    fun buildTag(): Tag? = try {
+    fun buildSimple(): Tag? = try {
         when (type) {
             TagType.EM4100 -> LfTag.em4100(em4100)
             TagType.HID_PROX -> LfTag.hidH10301(
@@ -87,7 +97,8 @@ fun TagMakerScreen(onClose: () -> Unit) {
             }
             TagType.MIFARE_CLASSIC_1K, TagType.MIFARE_CLASSIC_4K -> {
                 val uid = uidHex.toBytes(); require(uid.size == 4 || uid.size == 7) { "MIFARE UID = 4 or 7 bytes" }
-                HfTag(type, uid, byteArrayOf(0x00, 0x04), 0x08)
+                HfTag(type, uid, byteArrayOf(0x00, 0x04), 0x08, genMfcBlocks(type, uid),
+                    if (type == TagType.MIFARE_CLASSIC_4K) "4K" else "1K")
             }
             TagType.ISO14443_3A -> {
                 val uid = uidHex.toBytes(); require(uid.size == 4 || uid.size == 7) { "UID = 4 or 7 bytes" }
@@ -95,6 +106,75 @@ fun TagMakerScreen(onClose: () -> Unit) {
             }
         }
     } catch (e: Throwable) { status = "⚠ ${e.message}"; null }
+
+    fun buildFromRaw(): Tag? = try {
+        when (type) {
+            TagType.EM4100 -> LfTag(TagType.EM4100, rawBlocks[0].toBytes())
+            TagType.HID_PROX -> LfTag(TagType.HID_PROX, rawBlocks[0].toBytes(), keyType = "H10301")
+            TagType.MIFARE_CLASSIC_1K, TagType.MIFARE_CLASSIC_4K -> {
+                val blocks = rawBlocks.map { it.toBytes() }
+                val uid = blocks.firstOrNull()?.let { if (it.size >= 4) it.copyOfRange(0, 4) else it } ?: uidHex.toBytes()
+                HfTag(type, uid, byteArrayOf(0x00, 0x04), 0x08, blocks,
+                    if (type == TagType.MIFARE_CLASSIC_4K) "4K" else "1K")
+            }
+            TagType.MIFARE_ULTRALIGHT, TagType.NTAG213, TagType.NTAG215, TagType.NTAG216 ->
+                HfTag(type, uidHex.toBytes(), byteArrayOf(0x00, 0x44), 0x00, rawBlocks.map { it.toBytes() })
+            TagType.ISO14443_3A -> HfTag(type, rawBlocks[0].toBytes(), byteArrayOf(0x00, 0x44), 0x00)
+        }
+    } catch (e: Throwable) { status = "⚠ ${e.message}"; null }
+
+    fun buildTag(): Tag? = if (advanced && rawBlocks.isNotEmpty()) buildFromRaw() else buildSimple()
+
+    fun seedRaw() {
+        val t = buildSimple() ?: return
+        rawBlocks.clear()
+        when (t) {
+            is LfTag -> { rawKind = "lf"; rawBlocks.add(t.data.toHex()) }
+            is HfTag -> when (type) {
+                TagType.MIFARE_CLASSIC_1K, TagType.MIFARE_CLASSIC_4K -> { rawKind = "block"; t.blocks.forEach { rawBlocks.add(it.toHex()) } }
+                TagType.MIFARE_ULTRALIGHT, TagType.NTAG213, TagType.NTAG215, TagType.NTAG216 -> { rawKind = "page"; t.blocks.forEach { rawBlocks.add(it.toHex()) } }
+                else -> { rawKind = "uid"; rawBlocks.add(t.uid.toHex()) }
+            }
+        }
+    }
+
+    fun writeHfFlipper(magic: Boolean) {
+        if (hfWriting) return
+        val tag = buildTag() as? HfTag ?: run { status = "⚠ Build a tag first."; return }
+        if (!cli.connected) { status = "Connect the Flipper (Device tab) first."; return }
+        val isNtag = type == TagType.NTAG213 || type == TagType.NTAG215 ||
+            type == TagType.NTAG216 || type == TagType.MIFARE_ULTRALIGHT
+        val isMfc = type == TagType.MIFARE_CLASSIC_1K || type == TagType.MIFARE_CLASSIC_4K
+        if (!isNtag && !isMfc) { status = "Flipper card-write is MIFARE Classic / NTAG only."; return }
+        if (tag.blocks.isEmpty()) { status = "No block data to write."; return }
+        hfWriting = true; hfProgress = 0; hfStatus = "Writing to card via the Flipper…"
+        scope.launch {
+            var okCount = 0; var failCount = 0; val total = tag.blocks.size
+            for ((i, b) in tag.blocks.withIndex()) {
+                if (!hfWriting) break
+                hfProgress = (i + 1) * 100 / total
+                if (isNtag && i <= 2) continue
+                val hex = b.joinToString("") { "%02X".format(it) }
+                if (hex.length != (if (isNtag) 8 else 32)) { failCount++; continue }
+                val cmd = when {
+                    isNtag -> "foxnfc nwrite $i $hex"
+                    magic -> "foxnfc gen1a $i $hex"
+                    else -> "foxnfc write $i A FFFFFFFFFFFF $hex"
+                }
+                val out = cli.exchange(cmd, 8000) ?: ""
+                when {
+                    out.contains("FOXNFC:NWRITE:OK") || out.contains("FOXNFC:GEN1A:OK") || out.contains("FOXNFC:WRITE:OK") -> okCount++
+                    out.contains("FOXNFC:ERR:NOCARD") -> { hfWriting = false; hfStatus = "Aborted — no card on the Flipper (wrote $okCount)."; status = hfStatus; return@launch }
+                    out.contains("FOXNFC:ERR:AUTH") && magic -> { hfWriting = false; hfStatus = "Not a gen1a magic card — try Normal (keyed)."; status = hfStatus; return@launch }
+                    else -> failCount++
+                }
+                hfStatus = "Writing ${if (isNtag) "page" else "block"} ${i + 1}/$total…"
+            }
+            hfWriting = false
+            hfStatus = "Wrote $okCount ${if (isNtag) "pages" else "blocks"}" + (if (failCount > 0) " ($failCount failed)." else ".")
+            status = hfStatus
+        }
+    }
 
     fun backendFor(op: Op, tag: Tag): TagBackend? {
         // Read live connection state at call time (not a stale recomposition snapshot).
@@ -159,14 +239,19 @@ fun TagMakerScreen(onClose: () -> Unit) {
         FoxCard { Column {
             Eyebrow("Type"); Spacer(Modifier.height(8.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagType.values().forEach { t -> MChip(t.label, t == type) { type = t } }
+                TagType.values().forEach { t -> MChip(t.label, t == type) { type = t; if (advanced) seedRaw() } }
             }
         } }
 
         // editor
         FoxCard { Column {
             Eyebrow("Fields"); Spacer(Modifier.height(8.dp))
-            when (type) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                MChip("Simple", !advanced) { advanced = false }
+                MChip("Advanced", advanced) { advanced = true; seedRaw() }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (!advanced) when (type) {
                 TagType.EM4100 -> {
                     Field("EM4100 ID (5 bytes)", em4100) { em4100 = it }
                     MChipRow("Randomize") { em4100 = ByteArray(5) { Random.nextInt(256).toByte() }.toHex() }
@@ -201,6 +286,7 @@ fun TagMakerScreen(onClose: () -> Unit) {
                     MChipRow("Random UID") { uidHex = ByteArray(4) { Random.nextInt(256).toByte() }.toHex() }
                 }
             }
+            if (advanced) RawEditor(rawKind, rawBlocks, { seedRaw() }) { i, v -> rawBlocks[i] = v }
         } }
 
         // backend
@@ -234,6 +320,29 @@ fun TagMakerScreen(onClose: () -> Unit) {
             BtnWide("Emulate", canEmu && !busy, Modifier.weight(1f)) { run(Op.EMULATE) }
             BtnWide("Write", canWrite && !busy, Modifier.weight(1f)) { run(Op.WRITE) }
             BtnWide("Clone", !busy, Modifier.weight(1f)) { run(Op.READ) }
+        }
+
+        if (type == TagType.MIFARE_CLASSIC_1K || type == TagType.MIFARE_CLASSIC_4K) {
+            FoxCard { Column {
+                Eyebrow("Write to card · Flipper"); Spacer(Modifier.height(8.dp))
+                run {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MChip("Magic (gen1a)", mfcMagic) { mfcMagic = true }
+                        MChip("Normal (keyed)", !mfcMagic) { mfcMagic = false }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (mfcMagic) "Writes every block incl. block 0/UID — needs a gen1a magic card."
+                        else "Default key FFFFFFFFFFFF — blank/factory card; block 0 only on gen2.",
+                        color = Fox.faint, fontFamily = FoxMono, fontSize = 9.sp, lineHeight = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                BtnWide(if (hfWriting) "Writing… $hfProgress%" else "Write to card (Flipper)", !hfWriting, Modifier.fillMaxWidth()) {
+                    writeHfFlipper(mfcMagic)
+                }
+                if (hfStatus.isNotEmpty()) { Spacer(Modifier.height(6.dp)); Text(hfStatus, color = Fox.muted, fontFamily = FoxMono, fontSize = 10.sp) }
+            } }
         }
 
         // preview
@@ -272,7 +381,7 @@ fun TagMakerScreen(onClose: () -> Unit) {
             }
         } }
 
-        FoxCard { Text(status, color = if (status.startsWith("✗") || status.startsWith("⚠")) Fox.amber else Fox.muted, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp) }
+        FoxCard { Text(status, color = if (status.startsWith("✗")) Fox.crit else if (status.startsWith("⚠")) Fox.violet else Fox.muted, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp) }
         if (readAnalysis.isNotEmpty()) FoxCard { Column {
             Eyebrow("Read analysis")
             Spacer(Modifier.height(6.dp))
@@ -355,4 +464,36 @@ private fun BtnWide(text: String, enabled: Boolean, modifier: Modifier = Modifie
         contentAlignment = Alignment.Center) {
         Text(text, color = if (enabled) Fox.fg else Fox.faint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
+}
+
+@Composable
+private fun RawEditor(kind: String, blocks: List<String>, onRegen: () -> Unit, onEdit: (Int, String) -> Unit) {
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Eyebrow(when (kind) { "block" -> "Blocks (16 bytes)"; "page" -> "Pages (4 bytes)"; "lf" -> "Raw data"; else -> "UID" })
+        Spacer(Modifier.weight(1f))
+        Text("↻ Regenerate", color = Fox.amber, fontFamily = FoxMono, fontSize = 10.sp, modifier = Modifier.clickable { onRegen() })
+    }
+    Spacer(Modifier.height(6.dp))
+    Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        blocks.forEachIndexed { i, v ->
+            val tr = kind == "block" && mfcIsTrailer(i)
+            val mfg = kind == "block" && i == 0
+            val lbl = when (kind) { "block" -> "Blk $i" + (if (mfg) " mfg" else if (tr) " trl" else ""); "page" -> "Pg $i"; else -> "" }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (lbl.isNotEmpty()) Text(lbl, color = if (tr || mfg) Fox.amber else Fox.faint, fontFamily = FoxMono, fontSize = 10.sp, modifier = Modifier.width(62.dp))
+                RawHexField(v, Modifier.weight(1f)) { onEdit(i, it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RawHexField(value: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange, singleLine = true,
+        textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FoxMono, fontSize = 11.sp, color = Fox.fg),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+        modifier = modifier,
+    )
 }

@@ -19,19 +19,20 @@ import com.foxfw.companion.R
 /** FoxFW 2.1 brand palette — dark "device-screen" world, amber -> violet gradient. */
 object Fox {
     // Field-instrument chassis — warm, amber-biased neutrals (a grey biased toward the accent)
-    val bg = Color(0xFF0E0B08)
-    val page = Color(0xFF0A0807)
-    val surface = Color(0xFF16110A)
-    val surface2 = Color(0xFF1C160D)
-    val line = Color(0xFF2B2418)
-    val line2 = Color(0xFF39301F)
+    val bg = Color(0xFF0F0A17)
+    val page = Color(0xFF0A0710)
+    val surface = Color(0xFF160F22)
+    val surface2 = Color(0xFF1C1430)
+    val line = Color(0xFF3A2B56)
+    val line2 = Color(0xFF4A3A6B)
 
-    val fg = Color(0xFFECE4D6)
-    val muted = Color(0xFF9C9384)
-    val faint = Color(0xFF6E6757)
+    val fg = Color(0xFFE9E2F2)
+    val muted = Color(0xFFA99FBD)
+    val faint = Color(0xFF6F6683)
 
-    val amber = Color(0xFFFF9A3D)
+    val amber = Color(0xFFE8935A)
     val amberInk = Color(0xFF1A0F06)
+    val violetInk = Color(0xFF17082B)
     val pink = Color(0xFFFF6FB0)
     val violet = Color(0xFFB06BFF)
 
@@ -47,7 +48,7 @@ object Fox {
     val axis = Color(0x22FFB45A)
     val hi = Color(0x10FFE0AA)
 
-    val amberDim = Color(0x24FF9A3D)
+    val amberDim = Color(0x24E8935A)
     val violetDim = Color(0x26B06BFF)
     val liveDim = Color(0x244FE08A)
 

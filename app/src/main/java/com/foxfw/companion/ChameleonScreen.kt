@@ -480,7 +480,7 @@ fun ChameleonScreen(onClose: () -> Unit) {
 @Composable private fun ActionButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Fox.amberDim)
-            .border(1.dp, Fox.amber.copy(alpha = if (enabled) 0.5f else 0.2f), RoundedCornerShape(12.dp))
+            .border(1.dp, Fox.violet.copy(alpha = if (enabled) 0.5f else 0.2f), RoundedCornerShape(12.dp))
             .clickable(enabled = enabled) { onClick() }.padding(vertical = 13.dp),
         contentAlignment = Alignment.Center,
     ) { Text(label, color = if (enabled) Fox.amber else Fox.faint, fontFamily = FoxMono, fontWeight = FontWeight.Bold, fontSize = 12.sp) }

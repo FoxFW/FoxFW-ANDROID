@@ -256,7 +256,8 @@ object Esp32 {
         Category(
             "Sniff", listOf(
                 Cmd("f_pcap", "Sniff handshakes", "WIFIPCAP", desc = "PMKID + EAPOL capture"),
-                Cmd("f_pmkid", "Sniff PMKID", "WIFISNIFF:PMKID"),
+                Cmd("f_pmkid", "Sniff PMKID", "WIFISNIFF:PMKID", desc = "passive, current channel - extracts a hc22000 line"),
+                Cmd("f_pmkid_target", "Capture PMKID (selected AP)", "WIFIPMKID", desc = "targeted - select an AP first; auto-ships to the cracker"),
                 Cmd("f_sae", "Sniff SAE", "WIFISNIFF:SAE", desc = "WPA3"),
                 Cmd("f_beacon", "Sniff beacons", "WIFISNIFF:BEACON"),
                 Cmd("f_probe", "Sniff probes", "WIFISNIFF:PROBE"),

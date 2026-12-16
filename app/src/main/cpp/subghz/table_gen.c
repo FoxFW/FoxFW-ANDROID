@@ -1,0 +1,340 @@
+#include "common_tool.h"
+
+extern const SubGhzProtocol subghz_protocol_allstar_firefly;
+extern const SubGhzProtocol subghz_protocol_alps_rke;
+extern const SubGhzProtocol subghz_protocol_alutech_at_4n;
+extern const SubGhzProtocol subghz_protocol_ansonic;
+extern const SubGhzProtocol subghz_protocol_astrostart;
+extern const SubGhzProtocol subghz_protocol_audi;
+extern const SubGhzProtocol subghz_protocol_audi_v1;
+extern const SubGhzProtocol subghz_protocol_audi_v2;
+extern const SubGhzProtocol subghz_protocol_audi_v3;
+extern const SubGhzProtocol subghz_protocol_audiovox;
+extern const SubGhzProtocol subghz_protocol_belkorn;
+extern const SubGhzProtocol subghz_protocol_beninca_arc;
+extern const SubGhzProtocol subghz_protocol_bett;
+extern const SubGhzProtocol subghz_protocol_bin_raw;
+extern const SubGhzProtocol subghz_protocol_bmw_cas3;
+extern const SubGhzProtocol subghz_protocol_bmw_cas4;
+extern const SubGhzProtocol subghz_protocol_bmw_v2;
+extern const SubGhzProtocol subghz_protocol_bmw_v3;
+extern const SubGhzProtocol subghz_protocol_bmw_v4;
+extern const SubGhzProtocol subghz_protocol_came;
+extern const SubGhzProtocol subghz_protocol_came_atomo;
+extern const SubGhzProtocol subghz_protocol_came_twee;
+extern const SubGhzProtocol subghz_protocol_cardin_s508;
+extern const SubGhzProtocol subghz_protocol_chamb_code;
+extern const SubGhzProtocol subghz_protocol_chevrolet_v0;
+extern const SubGhzProtocol subghz_protocol_chrysler;
+extern const SubGhzProtocol subghz_protocol_clemsa;
+extern const SubGhzProtocol subghz_protocol_code_alarm;
+extern const SubGhzProtocol subghz_protocol_compustar;
+extern const SubGhzProtocol subghz_protocol_continental_rke;
+extern const SubGhzProtocol subghz_protocol_datsun_lada;
+extern const SubGhzProtocol subghz_protocol_dickert_mahs;
+extern const SubGhzProtocol subghz_protocol_ditec_gol4;
+extern const SubGhzProtocol subghz_protocol_doitrand;
+extern const SubGhzProtocol subghz_protocol_doorbell32;
+extern const SubGhzProtocol subghz_protocol_dooya;
+extern const SubGhzProtocol subghz_protocol_ducato_v0;
+extern const SubGhzProtocol subghz_protocol_elplast;
+extern const SubGhzProtocol subghz_protocol_faac_slh;
+extern const SubGhzProtocol subghz_protocol_faac_tm;
+extern const SubGhzProtocol subghz_protocol_feron;
+extern const SubGhzProtocol subghz_protocol_fiat_marelli;
+extern const SubGhzProtocol subghz_protocol_fiat_spa;
+extern const SubGhzProtocol subghz_protocol_fiat_v0;
+extern const SubGhzProtocol subghz_protocol_fiat_v1;
+extern const SubGhzProtocol subghz_protocol_fiat_v2;
+extern const SubGhzProtocol subghz_protocol_fiat_v2_v3_v5;
+extern const SubGhzProtocol subghz_protocol_ford_v0;
+extern const SubGhzProtocol subghz_protocol_ford_v1;
+extern const SubGhzProtocol subghz_protocol_ford_v2;
+extern const SubGhzProtocol subghz_protocol_ford_v3;
+extern const SubGhzProtocol subghz_protocol_freezer;
+extern const SubGhzProtocol subghz_protocol_gangqi;
+extern const SubGhzProtocol subghz_protocol_gate_tx;
+extern const SubGhzProtocol subghz_protocol_gm;
+extern const SubGhzProtocol subghz_protocol_gm_rke;
+extern const SubGhzProtocol subghz_protocol_hay21;
+extern const SubGhzProtocol subghz_protocol_hcs361;
+extern const SubGhzProtocol subghz_protocol_hcs362;
+extern const SubGhzProtocol subghz_protocol_hitag2;
+extern const SubGhzProtocol subghz_protocol_hollarm;
+extern const SubGhzProtocol subghz_protocol_holtek;
+extern const SubGhzProtocol subghz_protocol_holtek_th12x;
+extern const SubGhzProtocol subghz_protocol_honda_static;
+extern const SubGhzProtocol subghz_protocol_honda_v1;
+extern const SubGhzProtocol subghz_protocol_honda_v10;
+extern const SubGhzProtocol subghz_protocol_honda_v2_v3;
+extern const SubGhzProtocol subghz_protocol_honda_v4;
+extern const SubGhzProtocol subghz_protocol_honda_v5;
+extern const SubGhzProtocol subghz_protocol_honda_v6;
+extern const SubGhzProtocol subghz_protocol_honda_v7;
+extern const SubGhzProtocol subghz_protocol_honda_v8;
+extern const SubGhzProtocol subghz_protocol_honda_v9;
+extern const SubGhzProtocol subghz_protocol_honeywell;
+extern const SubGhzProtocol subghz_protocol_honeywell_wdb;
+extern const SubGhzProtocol subghz_protocol_hormann;
+extern const SubGhzProtocol subghz_protocol_hormann_bisecur;
+extern const SubGhzProtocol subghz_protocol_hundai;
+extern const SubGhzProtocol subghz_protocol_hyundai_kia_rio;
+extern const SubGhzProtocol subghz_protocol_ido;
+extern const SubGhzProtocol subghz_protocol_intertechno_v3;
+extern const SubGhzProtocol subghz_protocol_jarolift;
+extern const SubGhzProtocol subghz_protocol_jeep_v0;
+extern const SubGhzProtocol subghz_protocol_keeloq;
+extern const SubGhzProtocol subghz_protocol_keyfinder;
+extern const SubGhzProtocol subghz_protocol_keyfinder2;
+extern const SubGhzProtocol subghz_protocol_kia_v0;
+extern const SubGhzProtocol subghz_protocol_kia_v1;
+extern const SubGhzProtocol subghz_protocol_kia_v2;
+extern const SubGhzProtocol subghz_protocol_kia_v3_v4;
+extern const SubGhzProtocol subghz_protocol_kia_v5;
+extern const SubGhzProtocol subghz_protocol_kia_v6;
+extern const SubGhzProtocol subghz_protocol_kia_v7;
+extern const SubGhzProtocol subghz_protocol_kinggates_stylo_4k;
+extern const SubGhzProtocol subghz_protocol_land_rover_v0;
+extern const SubGhzProtocol subghz_protocol_ldv_v0;
+extern const SubGhzProtocol subghz_protocol_legrand;
+extern const SubGhzProtocol subghz_protocol_lexus_v0;
+extern const SubGhzProtocol subghz_protocol_linear;
+extern const SubGhzProtocol subghz_protocol_linear_delta3;
+extern const SubGhzProtocol subghz_protocol_magellan;
+extern const SubGhzProtocol subghz_protocol_marantec;
+extern const SubGhzProtocol subghz_protocol_marantec24;
+extern const SubGhzProtocol subghz_protocol_mastercode;
+extern const SubGhzProtocol subghz_protocol_mazda_infinity;
+extern const SubGhzProtocol subghz_protocol_mazda_siemens;
+extern const SubGhzProtocol subghz_protocol_mazda_v0;
+extern const SubGhzProtocol subghz_protocol_mazda_v1;
+extern const SubGhzProtocol subghz_protocol_mazda_v2;
+extern const SubGhzProtocol subghz_protocol_megacode;
+extern const SubGhzProtocol subghz_protocol_mercedes;
+extern const SubGhzProtocol subghz_protocol_mic6sc2;
+extern const SubGhzProtocol subghz_protocol_mitsubishi_v0;
+extern const SubGhzProtocol subghz_protocol_mitsubishi_v0a;
+extern const SubGhzProtocol subghz_protocol_mitsubishi_v1;
+extern const SubGhzProtocol subghz_protocol_nero_radio;
+extern const SubGhzProtocol subghz_protocol_nero_sketch;
+extern const SubGhzProtocol subghz_protocol_nice_flo;
+extern const SubGhzProtocol subghz_protocol_nice_flor_s;
+extern const SubGhzProtocol subghz_protocol_nidec_rke;
+extern const SubGhzProtocol subghz_protocol_nissan_v0;
+extern const SubGhzProtocol subghz_protocol_nord_ice;
+extern const SubGhzProtocol subghz_protocol_opel_mokka;
+extern const SubGhzProtocol subghz_protocol_opel_v0;
+extern const SubGhzProtocol subghz_protocol_opel_v1;
+extern const SubGhzProtocol subghz_protocol_peugot_v0;
+extern const SubGhzProtocol subghz_protocol_phoenix_v2;
+extern const SubGhzProtocol subghz_protocol_porsche_cayenne;
+extern const SubGhzProtocol subghz_protocol_porsche_touareg;
+extern const SubGhzProtocol subghz_protocol_power_smart;
+extern const SubGhzProtocol subghz_protocol_prastel;
+extern const SubGhzProtocol subghz_protocol_princeton;
+extern const SubGhzProtocol subghz_protocol_proteco;
+extern const SubGhzProtocol subghz_protocol_psa;
+extern const SubGhzProtocol subghz_protocol_psa2;
+extern const SubGhzProtocol subghz_protocol_renault_v0;
+extern const SubGhzProtocol subghz_protocol_renault_v1;
+extern const SubGhzProtocol subghz_protocol_renault_v2;
+extern const SubGhzProtocol subghz_protocol_renault_v3;
+extern const SubGhzProtocol subghz_protocol_renault_v4;
+extern const SubGhzProtocol subghz_protocol_revers_rb2;
+extern const SubGhzProtocol subghz_protocol_roger;
+extern const SubGhzProtocol subghz_protocol_rojaflex;
+extern const SubGhzProtocol subghz_protocol_santa_fe;
+extern const SubGhzProtocol subghz_protocol_scher_khan;
+extern const SubGhzProtocol subghz_protocol_secplus_v1;
+extern const SubGhzProtocol subghz_protocol_secplus_v2;
+extern const SubGhzProtocol subghz_protocol_sheriff_cfm;
+extern const SubGhzProtocol subghz_protocol_siemens_vdo;
+extern const SubGhzProtocol subghz_protocol_smc5326;
+extern const SubGhzProtocol subghz_protocol_somfy_keytis;
+extern const SubGhzProtocol subghz_protocol_somfy_telis;
+extern const SubGhzProtocol subghz_protocol_star_line;
+extern const SubGhzProtocol subghz_protocol_sti3353;
+extern const SubGhzProtocol subghz_protocol_subaru;
+extern const SubGhzProtocol subghz_protocol_subaru_liberty_gt;
+extern const SubGhzProtocol subghz_protocol_suzuki;
+extern const SubGhzProtocol subghz_protocol_telcoma_edge;
+extern const SubGhzProtocol subghz_protocol_telecrane;
+extern const SubGhzProtocol subghz_protocol_tesla_charge;
+extern const SubGhzProtocol subghz_protocol_toyota;
+extern const SubGhzProtocol subghz_protocol_toyota_v0;
+extern const SubGhzProtocol subghz_protocol_treadmill37;
+extern const SubGhzProtocol subghz_protocol_urmet;
+extern const SubGhzProtocol subghz_protocol_vag;
+extern const SubGhzProtocol subghz_protocol_vag_polo;
+extern const SubGhzProtocol subghz_protocol_x10;
+const SubGhzProtocol* oracle_tbl[] = {
+
+&subghz_protocol_allstar_firefly,
+&subghz_protocol_alps_rke,
+&subghz_protocol_alutech_at_4n,
+&subghz_protocol_ansonic,
+&subghz_protocol_astrostart,
+&subghz_protocol_audi,
+&subghz_protocol_audi_v1,
+&subghz_protocol_audi_v2,
+&subghz_protocol_audi_v3,
+&subghz_protocol_audiovox,
+&subghz_protocol_belkorn,
+&subghz_protocol_beninca_arc,
+&subghz_protocol_bett,
+&subghz_protocol_bin_raw,
+&subghz_protocol_bmw_cas3,
+&subghz_protocol_bmw_cas4,
+&subghz_protocol_bmw_v2,
+&subghz_protocol_bmw_v3,
+&subghz_protocol_bmw_v4,
+&subghz_protocol_came,
+&subghz_protocol_came_atomo,
+&subghz_protocol_came_twee,
+&subghz_protocol_cardin_s508,
+&subghz_protocol_chamb_code,
+&subghz_protocol_chevrolet_v0,
+&subghz_protocol_chrysler,
+&subghz_protocol_clemsa,
+&subghz_protocol_code_alarm,
+&subghz_protocol_compustar,
+&subghz_protocol_continental_rke,
+&subghz_protocol_datsun_lada,
+&subghz_protocol_dickert_mahs,
+&subghz_protocol_ditec_gol4,
+&subghz_protocol_doitrand,
+&subghz_protocol_doorbell32,
+&subghz_protocol_dooya,
+&subghz_protocol_ducato_v0,
+&subghz_protocol_elplast,
+&subghz_protocol_faac_slh,
+&subghz_protocol_faac_tm,
+&subghz_protocol_feron,
+&subghz_protocol_fiat_marelli,
+&subghz_protocol_fiat_spa,
+&subghz_protocol_fiat_v0,
+&subghz_protocol_fiat_v1,
+&subghz_protocol_fiat_v2,
+&subghz_protocol_fiat_v2_v3_v5,
+&subghz_protocol_ford_v0,
+&subghz_protocol_ford_v1,
+&subghz_protocol_ford_v2,
+&subghz_protocol_ford_v3,
+&subghz_protocol_freezer,
+&subghz_protocol_gangqi,
+&subghz_protocol_gate_tx,
+&subghz_protocol_gm,
+&subghz_protocol_gm_rke,
+&subghz_protocol_hay21,
+&subghz_protocol_hcs361,
+&subghz_protocol_hcs362,
+&subghz_protocol_hitag2,
+&subghz_protocol_hollarm,
+&subghz_protocol_holtek,
+&subghz_protocol_holtek_th12x,
+&subghz_protocol_honda_static,
+&subghz_protocol_honda_v1,
+&subghz_protocol_honda_v10,
+&subghz_protocol_honda_v2_v3,
+&subghz_protocol_honda_v4,
+&subghz_protocol_honda_v5,
+&subghz_protocol_honda_v6,
+&subghz_protocol_honda_v7,
+&subghz_protocol_honda_v8,
+&subghz_protocol_honda_v9,
+&subghz_protocol_honeywell,
+&subghz_protocol_honeywell_wdb,
+&subghz_protocol_hormann,
+&subghz_protocol_hormann_bisecur,
+&subghz_protocol_hundai,
+&subghz_protocol_hyundai_kia_rio,
+&subghz_protocol_ido,
+&subghz_protocol_intertechno_v3,
+&subghz_protocol_jarolift,
+&subghz_protocol_jeep_v0,
+&subghz_protocol_keeloq,
+&subghz_protocol_keyfinder,
+&subghz_protocol_keyfinder2,
+&subghz_protocol_kia_v0,
+&subghz_protocol_kia_v1,
+&subghz_protocol_kia_v2,
+&subghz_protocol_kia_v3_v4,
+&subghz_protocol_kia_v5,
+&subghz_protocol_kia_v6,
+&subghz_protocol_kia_v7,
+&subghz_protocol_kinggates_stylo_4k,
+&subghz_protocol_land_rover_v0,
+&subghz_protocol_ldv_v0,
+&subghz_protocol_legrand,
+&subghz_protocol_lexus_v0,
+&subghz_protocol_linear,
+&subghz_protocol_linear_delta3,
+&subghz_protocol_magellan,
+&subghz_protocol_marantec,
+&subghz_protocol_marantec24,
+&subghz_protocol_mastercode,
+&subghz_protocol_mazda_infinity,
+&subghz_protocol_mazda_siemens,
+&subghz_protocol_mazda_v0,
+&subghz_protocol_mazda_v1,
+&subghz_protocol_mazda_v2,
+&subghz_protocol_megacode,
+&subghz_protocol_mercedes,
+&subghz_protocol_mic6sc2,
+&subghz_protocol_mitsubishi_v0,
+&subghz_protocol_mitsubishi_v0a,
+&subghz_protocol_mitsubishi_v1,
+&subghz_protocol_nero_radio,
+&subghz_protocol_nero_sketch,
+&subghz_protocol_nice_flo,
+&subghz_protocol_nice_flor_s,
+&subghz_protocol_nidec_rke,
+&subghz_protocol_nissan_v0,
+&subghz_protocol_nord_ice,
+&subghz_protocol_opel_mokka,
+&subghz_protocol_opel_v0,
+&subghz_protocol_opel_v1,
+&subghz_protocol_peugot_v0,
+&subghz_protocol_phoenix_v2,
+&subghz_protocol_porsche_cayenne,
+&subghz_protocol_porsche_touareg,
+&subghz_protocol_power_smart,
+&subghz_protocol_prastel,
+&subghz_protocol_princeton,
+&subghz_protocol_proteco,
+&subghz_protocol_psa,
+&subghz_protocol_psa2,
+&subghz_protocol_renault_v0,
+&subghz_protocol_renault_v1,
+&subghz_protocol_renault_v2,
+&subghz_protocol_renault_v3,
+&subghz_protocol_renault_v4,
+&subghz_protocol_revers_rb2,
+&subghz_protocol_roger,
+&subghz_protocol_rojaflex,
+&subghz_protocol_santa_fe,
+&subghz_protocol_scher_khan,
+&subghz_protocol_secplus_v1,
+&subghz_protocol_secplus_v2,
+&subghz_protocol_sheriff_cfm,
+&subghz_protocol_siemens_vdo,
+&subghz_protocol_smc5326,
+&subghz_protocol_somfy_keytis,
+&subghz_protocol_somfy_telis,
+&subghz_protocol_star_line,
+&subghz_protocol_sti3353,
+&subghz_protocol_subaru,
+&subghz_protocol_subaru_liberty_gt,
+&subghz_protocol_suzuki,
+&subghz_protocol_telcoma_edge,
+&subghz_protocol_telecrane,
+&subghz_protocol_tesla_charge,
+&subghz_protocol_toyota,
+&subghz_protocol_toyota_v0,
+&subghz_protocol_treadmill37,
+&subghz_protocol_urmet,
+&subghz_protocol_vag,
+&subghz_protocol_vag_polo,
+&subghz_protocol_x10,
+};
+const int oracle_n = 167;

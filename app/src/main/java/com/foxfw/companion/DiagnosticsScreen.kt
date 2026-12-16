@@ -47,6 +47,7 @@ private data class DiagResult(val name: String, val pass: Boolean, val detail: S
 @Composable
 fun DiagnosticsScreen(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val assetMgr = androidx.compose.ui.platform.LocalContext.current.assets
     var running by remember { mutableStateOf(false) }
     val results = remember { mutableStateListOf<DiagResult>() }
     var ran by remember { mutableStateOf(false) }
@@ -54,7 +55,7 @@ fun DiagnosticsScreen(onClose: () -> Unit) {
     fun runAll() {
         running = true; ran = true; results.clear()
         scope.launch {
-            val out = withContext(Dispatchers.Default) { diagRun() }
+            val out = withContext(Dispatchers.Default) { diagRun() + decodeCorpusRun(assetMgr) }
             results.clear(); results.addAll(out); running = false
         }
     }
@@ -70,8 +71,9 @@ fun DiagnosticsScreen(onClose: () -> Unit) {
 
         FoxCard(Modifier.fillMaxWidth()) {
             Column {
-                Text("Runs the native crypto engines against known test vectors on THIS phone — " +
-                    "proves the cracker actually works on your hardware (not just on the build machine).",
+                Text("Runs the native crypto engines AND all Sub-GHz decode vectors against known results " +
+                    "on THIS phone — proves the cracker and the native decoders actually work on your hardware " +
+                    "(not just on the build machine).",
                     color = Fox.faint, fontFamily = FoxMono, fontSize = 10.sp)
                 Spacer(Modifier.height(10.dp))
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -181,5 +183,53 @@ private fun diagRun(): List<DiagResult> {
         }
     }
 
+    return out
+}
+
+// --- native decode corpus: every bundled .sub must decode to its expected make/bits on THIS phone ---
+private fun decodeCorpusRun(am: android.content.res.AssetManager): List<DiagResult> {
+    val out = ArrayList<DiagResult>()
+    if (!NativeDecode.loaded) {
+        out.add(DiagResult("Decode corpus", false, "libfoxdecode not loaded on this device"))
+        return out
+    }
+    val expected = LinkedHashMap<String, Pair<String, String>>()
+    try {
+        am.open("selftest/expected.tsv").bufferedReader().useLines { lines ->
+            for (ln in lines) {
+                if (ln.isBlank()) continue
+                val p = ln.split("\t")
+                val name = p.getOrNull(0)?.trim().orEmpty()
+                if (name.isEmpty()) continue
+                expected[name] = Pair(p.getOrNull(1)?.trim().orEmpty(), p.getOrNull(2)?.trim().orEmpty())
+            }
+        }
+    } catch (e: Throwable) {
+        out.add(DiagResult("Decode corpus", false, "expected.tsv unreadable: ${e.message}"))
+        return out
+    }
+    val mkRe = Regex("\"make\":\"([^\"]*)\"")
+    val btRe = Regex("\"bits\":([0-9]+)")
+    var pass = 0
+    val fails = ArrayList<DiagResult>()
+    for ((name, exp) in expected) {
+        val display = name.removeSuffix(".sub")
+        val text = try { am.open("selftest/$name").bufferedReader().use { it.readText() } } catch (e: Throwable) { null }
+        if (text == null) { fails.add(DiagResult(display, false, "asset read failed")); continue }
+        val js = try { NativeDecode.decodeRaw(text) } catch (e: Throwable) { "" }
+        val gotMake = mkRe.find(js)?.groupValues?.get(1).orEmpty()
+        val gotBits = btRe.find(js)?.groupValues?.get(1).orEmpty()
+        val ok = if (exp.first.isEmpty()) gotMake.isEmpty()
+                 else (gotMake == exp.first && gotBits == exp.second)
+        if (ok) pass++
+        else fails.add(DiagResult(display, false,
+            if (exp.first.isEmpty()) "expected no-decode, got $gotMake"
+            else "exp ${exp.first}/${exp.second} · got ${if (gotMake.isEmpty()) "(none)" else "$gotMake/$gotBits"}"))
+    }
+    val total = expected.size
+    out.add(DiagResult("Native decode corpus ($total vectors)", fails.isEmpty(),
+        if (fails.isEmpty()) "$pass/$total decode correctly on this phone"
+        else "$pass/$total match — ${fails.size} differ (listed below)"))
+    out.addAll(fails)
     return out
 }

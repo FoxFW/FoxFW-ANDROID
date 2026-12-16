@@ -24,8 +24,8 @@ android {
         applicationId = "com.foxfw.companion"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 5
+        versionName = "4.0"
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -79,7 +79,7 @@ chaquopy {
         // -Pfoxfw.buildPython=<path>. If unset, Chaquopy auto-detects python on PATH; if none is
         // found the build still succeeds (raw .py is bundled, only the .pyc precompile is skipped).
         (project.findProperty("foxfw.buildPython") as String?)?.let { buildPython(it) }
-        pip { }  // arke engine is pure-Python, no deps
+        pip { }  // forge/clone engine is pure-Python, no deps
     }
     sourceSets {
         getByName("main") { srcDir("src/main/python") }
@@ -89,6 +89,7 @@ chaquopy {
 dependencies {
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")

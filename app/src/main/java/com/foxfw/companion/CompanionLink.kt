@@ -29,9 +29,17 @@ object CompanionLink {
     private val queue = ArrayDeque<Banked>()
     private val lock = Any()
 
+    /** Set true while an RX / continuous-listen session owns the Flipper loader (the companion app is
+     *  held open streaming). A read-only probe that can't reach the daemon during this is EXPECTED
+     *  (the device-info load racing a just-started capture), not a reachability failure, so [report]
+     *  swallows the denial while this is set. Cleared when the session ends. */
+    @Volatile var radioBusy = false
+
     /** Outcome of a companion op. ok=true means the daemon answered -> access is back. */
     fun report(ok: Boolean) {
-        accessDenied = if (ok) false else true
+        if (ok) { accessDenied = false; return }
+        if (radioBusy) return   // a capture session holds the loader open — expected, don't raise the banner
+        accessDenied = true
     }
 
     /** A change couldn't reach the daemon: remember it to replay when the Flipper is back. */

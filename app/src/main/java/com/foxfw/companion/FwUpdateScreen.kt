@@ -334,13 +334,13 @@ fun FwUpdateScreen(onClose: () -> Unit) {
         inst?.let { ProgressCard(instLabel, it) }
 
         // where files live (tap the info row)
-        Text("Saved under ${FwRepo.storageDir(ctx)}/<release>/", color = Fox.faint, fontFamily = FoxMono, fontSize = 10.sp,
+        Text(if (FoxSaver.hasCustom(ctx)) "Saved to ${FoxSaver.displayLabel(ctx)}/firmware/ (+ app storage)" else "Saved under ${FwRepo.storageDir(ctx)}/<release>/", color = Fox.faint, fontFamily = FoxMono, fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth().clickable { showPath = true })
 
         if (showPath) AlertDialog(
             onDismissRequest = { showPath = false },
             title = { Text("Downloaded firmware", color = Fox.fg) },
-            text = { Text("Each release is kept in its own folder so nothing gets confused:\n\n${FwRepo.storageDir(ctx)}\n   <release-tag>/flipper-z-f7-update-…tgz / .tar",
+            text = { Text("Each release is kept in its own folder so nothing gets confused:\n\n${FwRepo.storageDir(ctx)}\n   <release-tag>/flipper-z-f7-update-…tgz / .tar" + (if (FoxSaver.hasCustom(ctx)) "\n\nAlso mirrored to your chosen save folder:\n${FoxSaver.displayLabel(ctx)}/firmware/<release-tag>/" else ""),
                 color = Fox.muted, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp) },
             confirmButton = { TextButton(onClick = { showPath = false }) { Text("OK", color = Fox.amber) } },
             containerColor = Fox.surface,

@@ -81,6 +81,7 @@ fun BackupScreen(onClose: () -> Unit) {
             val r = BackupBackend.backupSd(ble, "/ext", local, SD_MAX_FILE, { stopReq }) { files, bytes, cur ->
                 progress = "$files files · ${human(bytes)} · $cur"
             }
+            FoxSaver.mirrorDir(ctx, local, "sd_backup/${local.name}")
             progress = ""
             status = buildString {
                 append(if (stopReq) "■ Stopped. " else "✓ SD backup done. ")
@@ -106,6 +107,7 @@ fun BackupScreen(onClose: () -> Unit) {
             runCatching { f.writeBytes(bytes) }
                 .onSuccess { status = "✓ Device backup (${human(bytes.size.toLong())}) → ${f.absolutePath}" }
                 .onFailure { status = "✗ Couldn't save the backup on the phone." }
+            FoxSaver.mirror(ctx, f, "backups")
             busy = false
         }
     }

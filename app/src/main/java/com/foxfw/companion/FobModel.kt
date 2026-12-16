@@ -8,13 +8,14 @@ data class FobButton(val code: Int, val label: String)
 /** What the fob UI needs for a decoded variant (from fob_engine.fob_info). */
 data class FobInfo(
     val hasCipher: Boolean,
-    val route: String, // "A" (phone RAW) | "B" (Flipper protocol .sub) | "replay"
+    val route: String, // "A" (phone RAW) | "B" (Flipper protocol .sub) | "native" (on-phone native forge) | "replay"
     val buttons: List<FobButton>,
     val freqHz: Int,
     val preset: String,
     val customRegs: String? = null,
     val gate: Boolean = false,
     val fwProtocol: String? = null,
+    val needsCrack: Boolean = true,
 )
 
 /** Result of fob_engine.forge: a RAW .sub (Route A), a keyed protocol .sub (Route B), or an error. */
@@ -44,6 +45,7 @@ fun parseFobInfo(json: String): FobInfo? = try {
         customRegs = if (o.isNull("custom_regs")) null else o.optString("custom_regs", ""),
         gate = o.optBoolean("gate", false),
         fwProtocol = if (o.isNull("fw_protocol")) null else o.optString("fw_protocol", ""),
+        needsCrack = o.optBoolean("needs_crack", true),
     )
 } catch (t: Throwable) {
     null

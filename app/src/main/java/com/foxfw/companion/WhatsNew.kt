@@ -59,7 +59,7 @@ import com.foxfw.companion.ui.GradientText
  * Keep [VERSION] in lockstep with build.gradle versionName and the FoxFW tag.
  */
 object WhatsNew {
-    const val VERSION = "3.0"
+    const val VERSION = "4.0"
     private const val PREFS = "foxfw_prefs"
     private const val KEY = "whatsnew_seen_v"
 
@@ -75,6 +75,22 @@ object WhatsNew {
     data class Item(val icon: ImageVector, val title: String, val body: String, val tag: String)
 
     val items = listOf(
+        Item(
+            Icons.Outlined.Brush,
+            "A whole new look",
+            "The companion has been rebuilt in the Fox orange-and-purple theme end to end, and the " +
+                "main Save-to-device buttons now let you name the file first — with a configurable " +
+                "default save folder in Settings so captures land where you want them.",
+            "APP",
+        ),
+        Item(
+            Icons.Outlined.GraphicEq,
+            "Listen continuously",
+            "Decode can now listen non-stop: the Flipper holds one steady RX session and every fob it " +
+                "hears streams to the phone as a grouped notification you can tap to open — captures keep " +
+                "arriving while you're in other apps, and one tap stops it.",
+            "RADIO",
+        ),
         Item(
             Icons.Outlined.Wifi,
             "Wi-Fi attack suite",
@@ -146,10 +162,12 @@ object WhatsNew {
         ),
         Item(
             Icons.Outlined.DirectionsCar,
-            "Full Sub-GHz decoder parity",
-            "The on-phone ArkeEngine now decodes the same Sub-GHz protocols the firmware does — the " +
-                "whole set, including full KeeLoq and Alutech rolling-code decode (KIA, VAG, PSA, Fiat, " +
-                "Subaru, the gate families and more) — straight from a Flipper RAW capture.",
+            "Native Sub-GHz decode & forge",
+            "The phone now runs the firmware's real C Sub-GHz decoders natively — the whole protocol " +
+                "set, with full KeeLoq / Alutech rolling-code decode (KIA, VAG, PSA, Fiat, Subaru, the " +
+                "gate families and more) — and can forge and transmit too: genuine fresh rolling codes " +
+                "for the crypto and checksum protocols (KeeLoq, Fiat, KIA, Security+ 2.0, GM, Honda V4), " +
+                "self-verifying recon for the rest, and RAW replay as the floor so nothing is unsendable.",
             "DECODE",
         ),
         Item(

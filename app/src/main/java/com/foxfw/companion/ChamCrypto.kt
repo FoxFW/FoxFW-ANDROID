@@ -18,4 +18,23 @@ object ChamCrypto {
      */
     external fun darkside(uid: IntArray, nt: IntArray, nr: IntArray, ar: IntArray,
                           par: ByteArray, ks: ByteArray, nrounds: Int): LongArray?
+
+    /**
+     * FM11RF08/08S static-encrypted-nonce reused-key recovery. Parallel per-sector arrays
+     * (nt[i], ntenc[i], par[i] for sector i; empty sectors have nt==0 && ntenc==0). All for one
+     * uid and one key type. threshold = min sectors a key must appear in (3 = validated default).
+     * Returns the distinct recovered 48-bit keys. Blocking (~1-2s/sector); call off-thread.
+     */
+    external fun fm11rf08s(uid: Int, nt: IntArray, ntenc: IntArray, par: IntArray,
+                           threshold: Int): LongArray?
+
+    /** Built-in solver self-test (no hardware). Returns true if the known-key synthesis recovers. */
+    external fun fm11rf08sSelftest(): Boolean
+
+    /**
+     * Darkside (common-prefix) recovery from ONE Flipper `foxnfc darkside` capture: uid, tag nonce
+     * nt, reader-nonce prefix nr, and the 8 packed parity bytes + 8 packed keystream nibbles
+     * (parInfo/ksInfo, each 8 bytes in a Long). Returns candidate 48-bit keys (validate on the card).
+     */
+    external fun darksideFox(uid: Int, nt: Int, nr: Int, parInfo: Long, ksInfo: Long): LongArray?
 }

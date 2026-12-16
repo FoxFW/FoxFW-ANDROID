@@ -77,6 +77,8 @@ fun WifiCrackScreen(onClose: () -> Unit) {
             else "Paste a WPA*01 (PMKID) or WPA*02 (handshake) line, pick a wordlist, crack.",
         )
     }
+    var savedFiles by remember { mutableStateOf(PmkidStore.list(ctx)) }
+    var showSaved by remember { mutableStateOf(false) }
 
     // Start on the dependable CPU backend; switch to the GPU only once it has self-validated against
     // the CPU oracle (off the main thread — the probe runs real GPU work).
@@ -128,6 +130,20 @@ fun WifiCrackScreen(onClose: () -> Unit) {
                 val using = if (best.startsWith("WPA*01")) "PMKID (GPU-fast)" else "4-way EAPOL"
                 status = "Loaded $pmkids PMKID + $eapols EAPOL from the capture — cracking the $using. Pick a wordlist, crack."
             }
+        }
+    }
+
+    val hc22000Picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        status = "Reading capture…"
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() }.getOrNull()
+            }
+            val line = text?.lineSequence()?.map { it.trim() }
+                ?.firstOrNull { it.startsWith("WPA*01*") || it.startsWith("WPA*02*") }
+            if (line == null) status = "No WPA*01/WPA*02 line in that file."
+            else { hc = line; status = "Loaded a handshake from the file." }
         }
     }
 
@@ -197,6 +213,10 @@ fun WifiCrackScreen(onClose: () -> Unit) {
                     ActBtn("Load .pcap", Modifier.weight(1f)) { pcapPicker.launch(arrayOf("*/*")) }
                     ActBtn("Clear", Modifier.weight(1f)) { hc = "" }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActBtn("Saved (${savedFiles.size})", Modifier.weight(1f)) { savedFiles = PmkidStore.list(ctx); showSaved = !showSaved }
+                    ActBtn("Open file", Modifier.weight(1f)) { hc22000Picker.launch(arrayOf("*/*")) }
+                }
                 if (hc.isNotBlank()) {
                     when {
                         parsed != null -> Text(
@@ -213,6 +233,32 @@ fun WifiCrackScreen(onClose: () -> Unit) {
                 }
                 Text("WPA2 only. WPA3-SAE can't be cracked offline — only a WPA3-transition AP's WPA2 PMKID can.",
                     color = Fox.faint, fontSize = 10.sp, lineHeight = 14.sp)
+            }
+        }
+
+        if (showSaved) {
+            FoxCard {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Eyebrow("SAVED ON THIS PHONE · .22000")
+                    if (savedFiles.isEmpty()) {
+                        Text("No saved captures yet — they appear here as you capture handshakes.",
+                            color = Fox.faint, fontSize = 11.sp)
+                    } else {
+                        savedFiles.forEach { fl ->
+                            Text(
+                                fl.name,
+                                color = Fox.fg, fontFamily = FoxMono, fontSize = 11.sp,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        val l = PmkidStore.readFirstLine(fl)
+                                        if (l != null) { hc = l; status = "Loaded ${fl.name}."; showSaved = false }
+                                        else status = "Couldn't read ${fl.name}."
+                                    }
+                                    .padding(vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
 

@@ -115,6 +115,8 @@ private val tools = listOf(
     Tool("carclone", "Car & Gate Clone", "VAG · KIA · PSA · gates", Icons.Outlined.DirectionsCar, "rf"),
     Tool("chameleon", "ChameleonUltra", "NFC over BLE", Icons.Outlined.Contactless, "rf"),
     Tool("mfkey", "NFC MFKey", "recover Mifare keys", Icons.Outlined.Key, "rf"),
+    Tool("darkside", "NFC Darkside", "Mifare · no known key", Icons.Outlined.Key, "rf"),
+    Tool("fm11rf08s", "FM11RF08S", "Fudan backdoor keys", Icons.Outlined.Password, "rf"),
     Tool("psa", "PSA Offload", "TEA brute · BLE", Icons.Outlined.Memory, "rf"),
     Tool("tagmaker", "Tag Maker", "NFC/RFID · make & emulate", Icons.Outlined.Contactless, "rf"),
     // --- ESP32 (needs a board) ---
@@ -187,6 +189,12 @@ fun ToolsScreen(fle: FlipperBle, category: String, openTarget: String?, onOpenTa
     if (openTarget == "mfkey") {
         NfcMfkeyScreen(fle, onClose); return
     }
+    if (openTarget == "darkside") {
+        DarksideScreen(fle, onClose); return
+    }
+    if (openTarget == "fm11rf08s") {
+        Fm11rf08sScreen(fle, onClose); return
+    }
     if (openTarget == "pandora") {
         PandoraScreen(onClose); return
     }
@@ -257,7 +265,7 @@ fun ToolsScreen(fle: FlipperBle, category: String, openTarget: String?, onOpenTa
 
 @Composable
 private fun ToolCard(t: Tool, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(18.dp)
     val base = modifier.clip(shape)
         .background(Brush.verticalGradient(listOf(Fox.surface2, Fox.surface)))
         .border(1.dp, Fox.line, shape)
@@ -266,7 +274,7 @@ private fun ToolCard(t: Tool, modifier: Modifier = Modifier, enabled: Boolean = 
         Column(Modifier.padding(14.dp).heightIn(min = 118.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // recessed, screen-dark icon chip with an amber rim — reads like a panel key
             Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(Fox.screen)
-                .border(1.dp, Fox.amber.copy(alpha = 0.45f), RoundedCornerShape(9.dp)),
+                .border(1.dp, Fox.violet.copy(alpha = 0.5f), RoundedCornerShape(9.dp)),
                 contentAlignment = Alignment.Center) {
                 Icon(t.icon, null, tint = Fox.amber, modifier = Modifier.size(19.dp))
             }
@@ -561,7 +569,7 @@ private fun ResultCard(uid: Long, key: ByteArray?, f0: SatTrace, elapsed: Int, o
                 else -> "FuriHalSubGhzPresetOok650Async"
             }
             val sub = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                ArkeEngine.Fiat.renderSub(uid.toInt(), f0.btn, c, h, fiatVariant, 433920000, pstr)
+                FobEngine.Fiat.renderSub(uid.toInt(), f0.btn, c, h, fiatVariant, 433920000, pstr)
             }
             if (sub == null) { txStatus = "Render failed."; txBusy = false; return@launch }
             val r = FlipperRf.tx(sub, 433920000, FlipperRf.txDevice, fiatPreset)

@@ -184,7 +184,7 @@ private fun TermBtn2(text: String, modifier: Modifier = Modifier, enabled: Boole
     Box(
         modifier.width(74.dp).clip(RoundedCornerShape(11.dp))
             .background(if (enabled) Fox.amberDim else Fox.surface2)
-            .border(1.dp, if (enabled) Fox.amber else Fox.line, RoundedCornerShape(11.dp))
+            .border(1.dp, if (enabled) Fox.violet else Fox.line, RoundedCornerShape(11.dp))
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) { Text(text, color = if (enabled) Fox.amber else Fox.muted, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }

@@ -55,7 +55,7 @@ import java.io.File
 fun CarCloneScreen(onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val families = remember { if (ArkeEngine.available) ArkeEngine.families() else emptyList() }
+    val families = remember { if (FobEngine.available) FobEngine.families() else emptyList() }
     // picker: "Auto", "Barriers", then every make family
     val picker = remember { listOf("Auto", "Barriers") + families }
     var sel by remember { mutableStateOf("Auto") }
@@ -65,7 +65,7 @@ fun CarCloneScreen(onClose: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column {
-                Eyebrow("CARS · GATES · BARRIERS · ARKE ENGINE")
+                Eyebrow("CARS · GATES · BARRIERS · FOX ENGINE")
                 Text("Car & Gate Clone", color = Fox.fg, fontFamily = FoxMono, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
         }
@@ -96,17 +96,17 @@ fun CarCloneScreen(onClose: () -> Unit) {
 private fun DecodePanel(family: String, scope: kotlinx.coroutines.CoroutineScope) {
     var sub by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var frames by remember { mutableStateOf<List<ArkeEngine.Frame>>(emptyList()) }
+    var frames by remember { mutableStateOf<List<FobEngine.Frame>>(emptyList()) }
     var status by remember {
-        mutableStateOf(if (ArkeEngine.available) "Paste a Flipper RAW .sub and decode." else "Engine not started")
+        mutableStateOf(if (FobEngine.available) "Paste a Flipper RAW .sub and decode." else "Engine not started")
     }
-    fun filt(list: List<ArkeEngine.Frame>) =
+    fun filt(list: List<FobEngine.Frame>) =
         if (family == "Auto") list else list.filter { it.make.contains(family, true) || family.contains(it.make.split(" ")[0], true) }
 
     fun run(fromSample: Boolean) {
         scope.launch {
             busy = true; status = if (fromSample) "Decoding sample…" else "Decoding ($family)…"
-            val (res, err) = withContext(Dispatchers.Default) { if (fromSample) ArkeEngine.decodeSample() else ArkeEngine.decode(sub) }
+            val (res, err) = withContext(Dispatchers.Default) { if (fromSample) FobEngine.decodeSample() else FobEngine.decode(sub) }
             busy = false
             val shown = filt(res)
             frames = shown
@@ -120,7 +120,7 @@ private fun DecodePanel(family: String, scope: kotlinx.coroutines.CoroutineScope
             val subText = withContext(Dispatchers.Default) { FlipperRf.rx(433920000, dev, 4000) }
             if (subText == null) { busy = false; status = "Flipper capture failed (connected? fox_subghz_io.fap on SD?)"; return@launch }
             sub = subText
-            val (res, err) = withContext(Dispatchers.Default) { ArkeEngine.decode(subText) }
+            val (res, err) = withContext(Dispatchers.Default) { FobEngine.decode(subText) }
             busy = false
             val shown = filt(res)
             frames = shown
@@ -142,9 +142,9 @@ private fun DecodePanel(family: String, scope: kotlinx.coroutines.CoroutineScope
                     focusedContainerColor = Fox.surface, unfocusedContainerColor = Fox.surface, cursorColor = Fox.amber)
             )
             Spacer(Modifier.height(8.dp))
-            WideChip(if (busy) "Decoding…" else "Decode" + if (family == "Auto") " — all makes + gates" else " — $family", !busy && ArkeEngine.available) { if (sub.isBlank()) status = "Paste a .sub first" else run(false) }
+            WideChip(if (busy) "Decoding…" else "Decode" + if (family == "Auto") " — all makes + gates" else " — $family", !busy && FobEngine.available) { if (sub.isBlank()) status = "Paste a .sub first" else run(false) }
             Spacer(Modifier.height(8.dp))
-            WideChip("Try bundled VAG sample", !busy && ArkeEngine.available) { run(true) }
+            WideChip("Try bundled VAG sample", !busy && FobEngine.available) { run(true) }
             Spacer(Modifier.height(10.dp))
             Eyebrow("LIVE RX via Flipper CC1101  @433.92")
             Spacer(Modifier.height(6.dp))
@@ -165,7 +165,7 @@ private fun DecodePanel(family: String, scope: kotlinx.coroutines.CoroutineScope
 }
 
 @Composable
-private fun FrameCard(f: ArkeEngine.Frame) {
+private fun FrameCard(f: FobEngine.Frame) {
     Spacer(Modifier.height(10.dp))
     Surface(shape = RoundedCornerShape(10.dp), color = Fox.surface2, border = BorderStroke(1.dp, Fox.line2), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
@@ -175,19 +175,22 @@ private fun FrameCard(f: ArkeEngine.Frame) {
             }
             Spacer(Modifier.height(4.dp))
             f.serialHex?.let { if (it.isNotBlank()) KV("serial / code", "0x$it") }
+            f.bits?.let { KV("bits", "$it") }
+            f.mf?.let { KV("manufacturer", it) }
             f.cnt?.let { KV("counter", "0x%X".format(it)) }
             f.btn?.let { KV("button", "$it" + (f.btnName?.let { n -> " ($n)" } ?: "")) }
             f.next?.let { KV("next code", "0x$it", Fox.live) }
             f.nextCnt?.let { KV("next counter", "0x%X".format(it), Fox.live) }
             f.crcOk?.let { KV("crc", if (it) "ok" else "fail", if (it) Fox.live else Fox.warn) }
             f.gate?.let { KV("type", it) }
+            f.disp?.let { d -> if (d.isNotBlank()) { Spacer(Modifier.height(6.dp)); Text(d.trim(), color = Fox.muted, fontFamily = FoxMono, fontSize = 11.sp) } }
         }
     }
 }
 
 @Composable
 private fun BarrierPanel(ctx: android.content.Context, scope: kotlinx.coroutines.CoroutineScope) {
-    val protos = remember { if (ArkeEngine.available) ArkeEngine.Barriers.protocols() else emptyList() }
+    val protos = remember { if (FobEngine.available) FobEngine.Barriers.protocols() else emptyList() }
     var proto by remember { mutableStateOf(protos.firstOrNull()) }
     var freq by remember { mutableStateOf(433920000) }
     var code by remember { mutableStateOf("") }
@@ -204,6 +207,7 @@ private fun BarrierPanel(ctx: android.content.Context, scope: kotlinx.coroutines
         } else {
             val f = File(ctx.getExternalFilesDir(null), fileName)
             runCatching { f.writeText(text) }
+            FoxSaver.mirror(ctx, f, "captures")
             savedPath = f.absolutePath
             status = "$what → .sub saved (${text.length / 1024}KB). Play RAW on Flipper."
         }
@@ -212,6 +216,7 @@ private fun BarrierPanel(ctx: android.content.Context, scope: kotlinx.coroutines
     fun save(name: String, text: String) {
         val f = File(ctx.getExternalFilesDir(null), name)
         runCatching { f.writeText(text) }
+        FoxSaver.mirror(ctx, f, "captures")
         savedPath = f.absolutePath
     }
 
@@ -258,7 +263,7 @@ private fun BarrierPanel(ctx: android.content.Context, scope: kotlinx.coroutines
                 val p = proto ?: return@WideChip
                 scope.launch {
                     busy = true; status = "Generating ${p.codes}-code sweep…"
-                    val sub = withContext(Dispatchers.Default) { ArkeEngine.Barriers.bruteSub(p.name, freq) }
+                    val sub = withContext(Dispatchers.Default) { FobEngine.Barriers.bruteSub(p.name, freq) }
                     if (sub == null) { busy = false; status = "Failed (space too large?)"; return@launch }
                     emit("barrier_${p.name.replace(" ", "_")}_brute.sub", sub, "${p.name} sweep (${p.codes} codes)")
                     busy = false
@@ -269,7 +274,7 @@ private fun BarrierPanel(ctx: android.content.Context, scope: kotlinx.coroutines
                 val p = proto ?: return@WideChip
                 scope.launch {
                     busy = true; status = "Generating De Bruijn sweep…"
-                    val sub = withContext(Dispatchers.Default) { ArkeEngine.Barriers.debruijnSub(p.name, freq) }
+                    val sub = withContext(Dispatchers.Default) { FobEngine.Barriers.debruijnSub(p.name, freq) }
                     if (sub == null) { busy = false; status = "Failed (space too large?)"; return@launch }
                     emit("barrier_${p.name.replace(" ", "_")}_debruijn.sub", sub, "${p.name} De Bruijn sweep")
                     busy = false
@@ -292,7 +297,7 @@ private fun BarrierPanel(ctx: android.content.Context, scope: kotlinx.coroutines
                     val c = code.removePrefix("0x").toIntOrNull(16) ?: return@WideChipFixed
                     scope.launch {
                         busy = true
-                        val sub = withContext(Dispatchers.Default) { ArkeEngine.Barriers.oneSub(p.name, c, freq) }
+                        val sub = withContext(Dispatchers.Default) { FobEngine.Barriers.oneSub(p.name, c, freq) }
                         if (sub != null) emit("barrier_${p.name.replace(" ", "_")}_0x%X.sub".format(c), sub, "${p.name} code 0x%X".format(c))
                         busy = false
                     }
@@ -325,7 +330,7 @@ private fun KV(k: String, v: String, vColor: Color = Fox.fg) {
 @Composable
 private fun PickChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Surface(Modifier.clickable { onClick() }, shape = RoundedCornerShape(999.dp),
-        color = if (selected) Fox.amber else Fox.surface2, border = BorderStroke(1.dp, if (selected) Fox.amber else Fox.line2)) {
+        color = if (selected) Fox.amber else Fox.surface2, border = BorderStroke(1.dp, if (selected) Fox.violet else Fox.line2)) {
         Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
             Text(text, color = if (selected) Fox.amberInk else Fox.fg, fontFamily = FoxMono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }

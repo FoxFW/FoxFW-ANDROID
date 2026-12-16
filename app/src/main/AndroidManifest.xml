@@ -72,6 +72,15 @@
                 android:value="On-device Hitag2 key recovery requested by the user; CPU-bound, must survive app backgrounding." />
         </service>
 
+        <service
+            android:name=".CaptureListenerService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Continuous sub-GHz capture listening requested by the user; must survive app backgrounding to keep capturing and notifying." />
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

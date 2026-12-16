@@ -25,6 +25,7 @@ object CliLog {
             val f = file(ctx)
             val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
             f.appendText(lines.joinToString("\n", prefix = "----- $ts -----\n", postfix = "\n\n"))
+            FoxSaver.mirror(ctx, f, "cli_logs")
             f.absolutePath
         }.getOrNull()
     }

@@ -81,7 +81,7 @@ fun GradientText(text: String, fontSize: Int = 18, weight: FontWeight = FontWeig
 }
 
 @Composable
-fun Eyebrow(text: String, color: Color = Fox.faint) {
+fun Eyebrow(text: String, color: Color = Fox.violet) {
     Text(text.uppercase(), color = color, fontFamily = FoxMono, fontSize = 10.sp,
         fontWeight = FontWeight.SemiBold, letterSpacing = 1.6.sp)
 }
@@ -153,6 +153,11 @@ val protoKia = Proto("KIA", Color(0xFF6FE0C0), Color(0x1E49DFAA))
 val protoKeeloq = Proto("KeeLoq", Color(0xFFFFD166), Color(0x1EFFB020))
 val protoHitag = Proto("Hitag2", Color(0xFFFF8FA3), Color(0x1EFF5C78))
 val protoPandora = Proto("Pandora", Color(0xFF9AD0FF), Color(0x1A5AA9FF))
+val protoRolling = Proto("ROLLING", Color(0xFFFFB020), Color(0x1EFFB020))
+val protoFixed = Proto("FIXED", Color(0xFF6FE0C0), Color(0x1E49DFAA))
+val protoSensor = Proto("SENSOR", Color(0xFF8ECBFF), Color(0x1E5AA9FF))
+val protoRf = Proto("RF", Color(0xFFA99FBD), Color(0x1AA99FBD))
+val protoReplay = Proto("REPLAY", Color(0xFFD8B06A), Color(0x14FFB020))
 
 @Composable
 fun ProtocolBadge(p: Proto) {

@@ -194,6 +194,11 @@ object FwRepo {
             val okTgz = downloadTo(dir, rel.tgzUrl, rel.tgzSize, rel.tgzName, sink)
             val okTar = downloadTo(dir, rel.tarUrl, rel.tarSize, rel.tarName, sink)
             if (!okTgz && !okTar) { lastError = "Download failed — check your connection or free space, then retry."; return@withLock false }
+            // #339: also mirror the downloaded packages into the user's chosen save folder (#223),
+            // so the firmware lands where Settings says, not only in hidden app storage. Best-effort.
+            val mirrorSub = "firmware/${safeTag(rel.tag)}"
+            localTgzFor(ctx, rel.tag)?.let { FoxSaver.mirror(ctx, it, mirrorSub) }
+            localTarFor(ctx, rel.tag)?.let { FoxSaver.mirror(ctx, it, mirrorSub) }
             onProgress(DlProgress(total, total, speed))
             if (rel.tag == latestTag) { downloadedTag = rel.tag; prefs(ctx).edit().putString(K_FILETAG, rel.tag).apply() }
             true

@@ -23,10 +23,13 @@ class FoxApplication : Application() {
         super.onCreate()
         instance = this
         FlipperTransport.ble = ble // register the BLE link; USB registers on attach (C3)
-        // Chaquopy Python runtime (arke automotive/gate decode engine)
+        // Chaquopy Python runtime (fob forge/clone engine)
         if (!Python.isStarted()) {
             try { Python.start(AndroidPlatform(this)) } catch (_: Throwable) {}
         }
+        // Point libfoxdecode at the app-private mirror of the Flipper /ext assets
+        // (user Hitag2 keys etc.); refreshed from the device on each connect.
+        FoxExtMirror.applyRoot(this)
         // App foreground/background tracking: count started activities. When the app leaves the
         // foreground (no visible activity) the shared ESP32 connection is torn down; it reconnects on
         // return if it had been connected. Avoids pulling in lifecycle-process just for ON_STOP.

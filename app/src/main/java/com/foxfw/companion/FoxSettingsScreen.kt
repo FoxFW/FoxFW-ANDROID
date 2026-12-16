@@ -233,6 +233,56 @@ private fun copyInto(dst: FoxSettings.Cfg, src: FoxSettings.Cfg) {
 }
 
 @Composable
+fun AppStorageSection() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var label by remember { mutableStateOf(FoxSaver.displayLabel(ctx)) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri: android.net.Uri? ->
+        if (uri != null) {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            FoxSaver.setTree(ctx, uri)
+            label = FoxSaver.displayLabel(ctx)
+        }
+    }
+    Section("App Storage") {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Save folder", color = Fox.fg, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Text(label, color = Fox.live, fontFamily = FoxMono, fontSize = 12.sp)
+        }
+        SubNote("Captures and backups are also copied here, so they show in a file browser and survive reinstalls. Unset = the app's private folder.")
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ActionChip("Choose folder…", accent = true) { picker.launch(null) }
+            Spacer(Modifier.width(10.dp))
+            ActionChip("Reset to default") { FoxSaver.clear(ctx); label = FoxSaver.displayLabel(ctx) }
+        }
+    }
+}
+
+@Composable
+fun CaptureAlertsSection() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var on by remember { mutableStateOf(CaptureAlerts.isEnabled(ctx)) }
+    var rssi by remember { mutableStateOf(CaptureListenerService.rssiDbm(ctx)) }
+    val listening = CaptureListener.active
+    Section("Captures") {
+        RowSwitch("Notify on new captures", on || listening, !listening) { v -> on = v; CaptureAlerts.setEnabled(ctx, v) }
+        SubNote("Posts a notification for each sub-GHz capture decoded, with a running count. Start continuous background listening from the Decode tab.")
+        Spacer(Modifier.height(4.dp))
+        RowSlider("RSSI squelch (dBm)", rssi, CaptureListenerService.RSSI_MIN, CaptureListenerService.RSSI_MAX, true) { v ->
+            rssi = v; CaptureListenerService.setRssiDbm(ctx, v)
+        }
+        SubNote("Squelch for continuous listening. Higher (-65) = only strong/close signals; lower (-78) = longer range. Applies next time you start listening. Very low values may catch noise.")
+    }
+}
+
+@Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
     FoxCard(Modifier.fillMaxWidth()) {
         Column {

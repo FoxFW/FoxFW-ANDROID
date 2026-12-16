@@ -158,6 +158,43 @@ data class LfTag(
     override fun hashCode() = type.hashCode() * 31 + data.contentHashCode()
 }
 
+/**
+ * Full MIFARE Classic block image for the Tag Maker: block 0 = UID+BCC+SAK+ATQA+manufacturer,
+ * sector trailers = default keys (FF x6) + access FF 07 80 69 + (FF x6), data blocks zeroed.
+ * 1K = 64 blocks; 4K = 256 (sectors 0-31 x4 blocks, 32-39 x16). Built for a 4-byte UID (the
+ * common case); a 7-byte UID is padded for the block-0 layout.
+ */
+fun genMfcBlocks(type: TagType, uid: ByteArray): List<ByteArray> {
+    val is4k = type == TagType.MIFARE_CLASSIC_4K
+    val total = if (is4k) 256 else 64
+    val out = ArrayList<ByteArray>(total)
+    for (i in 0 until total) {
+        when {
+            i == 0 -> {
+                val b = ByteArray(16)
+                val u = if (uid.size >= 4) uid else uid + ByteArray(4 - uid.size)
+                for (j in 0 until 4) b[j] = u[j]
+                b[4] = (u[0].toInt() xor u[1].toInt() xor u[2].toInt() xor u[3].toInt()).toByte()
+                b[5] = 0x08
+                b[6] = 0x04; b[7] = 0x00
+                out.add(b)
+            }
+            mfcIsTrailer(i) -> {
+                val b = ByteArray(16)
+                for (j in 0 until 6) b[j] = 0xFF.toByte()
+                b[6] = 0xFF.toByte(); b[7] = 0x07; b[8] = 0x80.toByte(); b[9] = 0x69
+                for (j in 10 until 16) b[j] = 0xFF.toByte()
+                out.add(b)
+            }
+            else -> out.add(ByteArray(16))
+        }
+    }
+    return out
+}
+
+/** Is block [i] a MIFARE Classic sector trailer? (1K: every 4th; 4K: last of each 4- or 16-block sector.) */
+fun mfcIsTrailer(i: Int): Boolean = if (i < 128) (i % 4 == 3) else ((i - 128) % 16 == 15)
+
 object TagCodec {
     /** Parse a Flipper .nfc / .rfid file. Returns null if unrecognized. */
     fun parseFlipperFile(text: String): Tag? {

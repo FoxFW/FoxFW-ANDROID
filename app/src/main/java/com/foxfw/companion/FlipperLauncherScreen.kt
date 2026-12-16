@@ -136,6 +136,6 @@ fun FlipperLauncherScreen(onClose: () -> Unit) {
         }
 
         if (loading) FoxCard { Text("Loading…", color = Fox.muted, fontFamily = FoxMono, fontSize = 11.sp) }
-        FoxCard { Text(status, color = if (status.startsWith("✗")) Fox.amber else Fox.muted, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp) }
+        FoxCard { Text(status, color = if (status.startsWith("✗")) Fox.crit else Fox.muted, fontFamily = FoxMono, fontSize = 11.sp, lineHeight = 15.sp) }
     }
 }

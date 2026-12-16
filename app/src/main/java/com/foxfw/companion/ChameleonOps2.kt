@@ -12,8 +12,8 @@ private suspend fun activeSlotOf(c: ChameleonBle): Int {
 
 // ---- file export → Android/data/com.foxfw.companion/files/chameleon/ ----
 private fun exportDir(): File? = FoxApplication.instance.getExternalFilesDir(null)?.let { File(it, "chameleon").apply { mkdirs() } }
-fun exportText(name: String, line: String) { try { exportDir()?.let { File(it, name).appendText(line) } } catch (_: Throwable) {} }
-fun exportBytes(name: String, data: ByteArray) { try { exportDir()?.let { File(it, name).writeBytes(data) } } catch (_: Throwable) {} }
+fun exportText(name: String, line: String) { try { exportDir()?.let { val f = File(it, name); f.appendText(line); FoxSaver.mirror(FoxApplication.instance, f, "chameleon") } } catch (_: Throwable) {} }
+fun exportBytes(name: String, data: ByteArray) { try { exportDir()?.let { val f = File(it, name); f.writeBytes(data); FoxSaver.mirror(FoxApplication.instance, f, "chameleon") } } catch (_: Throwable) {} }
 
 // ================= mfkey32 (emulate MIFARE, capture reader auths, crack on-device) =================
 suspend fun mfkey32Arm(c: ChameleonBle, onStatus: (String) -> Unit, onDone: () -> Unit) {

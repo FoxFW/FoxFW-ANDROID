@@ -12,7 +12,7 @@ import androidx.core.app.NotificationManagerCompat
 
 /** Fires a system notification + buzz when the Esp32 relay reports a captured handshake. */
 object HandshakeNotifier {
-    private const val CHANNEL_ID = "foxfw_captures"
+    private const val CHANNEL_ID = "foxfw_capture_alerts"
     private var nextId = 2200
 
     fun notifyCapture(ctx: Context, title: String, text: String) {
@@ -33,6 +33,11 @@ object HandshakeNotifier {
 
     private fun ensureChannel(ctx: Context) {
         val mgr = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // The old "foxfw_captures" channel got stuck at a low/silent importance on some devices
+        // (createNotificationChannel can't raise an existing channel), so One UI minimised the
+        // foreground notification to its generic "FoxFW is running" placeholder. Drop it and use a
+        // fresh id that starts clean at IMPORTANCE_HIGH.
+        runCatching { mgr.deleteNotificationChannel("foxfw_captures") }
         if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
             mgr.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Captures", NotificationManager.IMPORTANCE_HIGH).apply {
