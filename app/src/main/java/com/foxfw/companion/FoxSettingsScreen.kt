@@ -255,7 +255,7 @@ fun AppStorageSection() {
             Text("Save folder", color = Fox.fg, fontSize = 14.sp, modifier = Modifier.weight(1f))
             Text(label, color = Fox.live, fontFamily = FoxMono, fontSize = 12.sp)
         }
-        SubNote("Captures and backups are also copied here, so they show in a file browser and survive reinstalls. Unset = the app's private folder.")
+        SubNote("Captures and backups are copied here so they show in a file browser and survive reinstalls. The app also keeps a working copy in its own private storage (hidden by Android, cleared on uninstall). Unset = private storage only.")
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             ActionChip("Choose folder…", accent = true) { picker.launch(null) }

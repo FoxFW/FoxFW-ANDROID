@@ -40,10 +40,13 @@ class Esp32UsbLink(private val appCtx: Context) : Esp32Link {
 
         private val mgr get() = { c: Context -> c.getSystemService(Context.USB_SERVICE) as UsbManager }
 
+        /** A Flipper on the cable is a CDC serial device too, but it is the relay, never the board. */
+        private fun isFlipper(d: UsbDevice) = d.vendorId == 0x0483 && d.productId == 0x5740
+
         /** The attached board, preferring one that exposes a CDC-DATA interface we can drive. */
         fun find(ctx: Context): UsbDevice? {
             val m = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
-            val all = m.deviceList.values
+            val all = m.deviceList.values.filterNot { isFlipper(it) }
             return all.firstOrNull { cdcDataInterface(it) != null }
                 ?: all.firstOrNull { it.vendorId in ESP_VIDS }
         }
@@ -115,7 +118,7 @@ class Esp32UsbLink(private val appCtx: Context) : Esp32Link {
         val c = m.openDevice(device) ?: return@withContext "Couldn't open the USB device."
         val dataIf = cdcDataInterface(device)
         val eps: Pair<UsbEndpoint, UsbEndpoint> = if (dataIf != null) {
-            // ---- CDC-ACM (Flipper, ESP32 native USB) ----
+            // ---- CDC-ACM (ESP32 native USB) ----
             var commIf: UsbInterface? = null
             for (i in 0 until device.interfaceCount) {
                 val intf = device.getInterface(i)

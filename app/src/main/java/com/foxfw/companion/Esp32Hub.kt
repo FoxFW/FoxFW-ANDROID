@@ -7,10 +7,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The one shared ESP32 connection + the one shared console for the whole ESP32 area — the ESP32 page,
@@ -66,6 +69,7 @@ internal object Esp32Hub {
 
     private var wired = false
     private var started = false
+    private var connectJob: Job? = null
     private var resumeOnForeground = false
 
     val link: Esp32Link get() = if (mode == Esp32Mode.USB) (usbLink ?: bleLink) else bleLink
@@ -128,7 +132,14 @@ internal object Esp32Hub {
                     boardLine.startsWith("WIFISNIFF") || boardLine.startsWith("WIFIPCAP") ||
                     boardLine.startsWith("SETTINGS") || boardLine.startsWith("GPS") ||
                     boardLine.startsWith("IRRECV") || boardLine.startsWith("RFIDSCAN") || boardLine.startsWith("SUBGHZRX")
-                l.sendCapturing(boardLine, window ?: if (dump) 3500 else 1200)
+                val base = window ?: if (dump) 3500 else 1200
+                val sniffSecs = Regex("""^WIFISNIFF:[A-Z]+:(\d+)$""").find(boardLine)?.groupValues?.get(1)?.toIntOrNull()
+                val w = when {
+                    sniffSecs != null -> maxOf(base, sniffSecs * 1000 + 1500)
+                    boardLine.startsWith("WIFIATTACK:DEAUTH") -> maxOf(base, 6000)
+                    else -> base
+                }
+                l.sendCapturing(boardLine, w)
             } else l.send(boardLine)
         }
     }
@@ -145,13 +156,39 @@ internal object Esp32Hub {
         if ("fox esp32 firmware" in r) { foxBoard = true; detect = EspDetect.FOX; return }
         if ("marauder" in r || "bruce" in r) { detect = EspDetect.NONFOX; return }
         r = probe("stopscan", 1200)
+        // Only Fox firmware answers an unknown command with "ECHO:<command>".
+        if ("echo:" in r) foxBoard = true
         if (foxBoard) { detect = EspDetect.FOX; return }
         if ("marauder" in r || "stopscan" in r || "sniff" in r || "evilportal" in r || ("scan" in r && "stop" in r)) {
             detect = EspDetect.NONFOX; return
         }
-        r = probe("AT", 800)
+        // Fox firmware answers a bare AT with OK too, so only AT+GMR can tell the two apart.
+        r = probe("AT+GMR", 800)
+        if ("echo:" in r) foxBoard = true
         if (foxBoard) { detect = EspDetect.FOX; return }
-        detect = if ("at version" in r || Regex("(^|\\n)ok\\b").containsMatchIn(r)) EspDetect.NONFOX else EspDetect.ERROR
+        detect = if ("at version" in r) EspDetect.NONFOX else EspDetect.ERROR
+    }
+
+    /** Detection always ends in a verdict: a hang or a dropped link becomes ERROR, never an endless "detecting". */
+    private suspend fun connectAndIdentify(ctx: Context) {
+        detect = EspDetect.PENDING
+        while (Esp32UsbLink.find(ctx)?.let { Esp32UsbLink.canDrive(it) } != true && FlipperTransport.active == null) {
+            status = "No board. Plug the ESP32 into the phone (USB-OTG), or link the Flipper on the Device tab."
+            delay(1000)
+        }
+        // Over the Flipper: let the connect-time checks finish first, only one companion can run at a time.
+        if (Esp32UsbLink.find(ctx) == null) {
+            var waited = 0
+            while (!CompanionCache.primed && waited < 30_000) { delay(250); waited += 250 }
+        }
+        val done = try {
+            withTimeoutOrNull(60_000) { autoConnect(ctx); true }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (done == null || detect == EspDetect.PENDING) detect = if (foxBoard) EspDetect.FOX else EspDetect.ERROR
     }
 
     private suspend fun autoConnect(ctx: Context) {
@@ -174,7 +211,17 @@ internal object Esp32Hub {
         init(ctx)
         if (started) return
         started = true
-        hubScope.launch { autoConnect(ctx) }
+        connectJob?.cancel()
+        connectJob = hubScope.launch { connectAndIdentify(ctx) }
+    }
+
+    /** The Flipper link dropped: forget the board behind it and wait for the link to come back. */
+    fun onFlipperLinkLost() {
+        val ctx = appCtx ?: return
+        if (!started || mode != Esp32Mode.RELAY) return
+        foxBoard = false; lastSelectedApIndex = -1; detect = EspDetect.PENDING
+        connectJob?.cancel()
+        connectJob = hubScope.launch { connectAndIdentify(ctx) }
     }
 
     private fun disconnectNow() {
@@ -189,6 +236,7 @@ internal object Esp32Hub {
         if (!started && !resumeOnForeground) { /* never connected — nothing to do */ }
         resumeOnForeground = started
         started = false
+        connectJob?.cancel(); connectJob = null
         detect = EspDetect.PENDING
         usbConnected = false
         disconnectNow()
@@ -202,6 +250,7 @@ internal object Esp32Hub {
     /** Header refresh on any ESP32 page: wipe the shared console + board state and drop the link; the
      *  page body is recreated right after (its LaunchedEffect calls [enter] again to reconnect fresh). */
     fun reset() {
+        connectJob?.cancel(); connectJob = null
         lines.clear(); lines.add("Connecting…"); savedUpTo = 0
         seenAps.clear(); selected.clear(); captureBanner = null; lastCapture = ""
         capTargetName = null; capTargetRssi = 0

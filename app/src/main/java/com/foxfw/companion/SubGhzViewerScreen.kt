@@ -84,7 +84,7 @@ private fun buildSubText(meta: Map<String, String>, durations: IntArray): String
 fun SubGhzViewerScreen(fle: FlipperBle, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val connected = fle.conn == Conn.CONNECTED
+    val connected = fle.conn == Conn.CONNECTED || UsbLink.usbConnected
 
     val files = remember { mutableStateListOf<Pair<String, String>>() } // label -> full path
     var loading by remember { mutableStateOf(false) }

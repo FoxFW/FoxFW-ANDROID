@@ -6,12 +6,15 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeoutException
 
 /**
  * CDC-ACM link to a Flipper over USB. Implements the same [FlipperLink] RPC surface as
@@ -27,11 +30,51 @@ class FlipperUsb(private val mgr: UsbManager, private val device: UsbDevice) : F
     private var epOut: UsbEndpoint? = null
     @Volatile private var running = false
     private var reader: Thread? = null
+    @Volatile private var readReq: UsbRequest? = null
+    private var ctrlIfId = 0
+
+    /** Watchdog: two calls in a row with not one byte back from the Flipper = the session is dead. */
+    @Volatile private var lastRxAt = 0L
+    private val deadCalls = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun noteCall(startedAt: Long, answered: Boolean) {
+        if (answered || lastRxAt >= startedAt) { deadCalls.set(0); return }
+        if (deadCalls.incrementAndGet() >= 2 && running) { deadCalls.set(0); UsbLink.reset() }
+    }
 
     private val pending = ConcurrentHashMap<Int, (Proto.RpcResp) -> Unit>()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val reasm = RpcReassembler { msg ->
-        val r = Proto.parseResponse(msg)
-        pending[r.cmdId]?.invoke(r)
+        val fb = Proto.parseScreenFrame(msg)
+        if (fb != null) {
+            main.post { ScreenState.onFrame(fb) }
+        } else {
+            val r = Proto.parseResponse(msg)
+            pending[r.cmdId]?.invoke(r)
+        }
+    }
+
+    private val inputExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    fun startScreenStream() {
+        ScreenState.streaming = true
+        inputExec.execute { writeRaw(Proto.startScreenStream()) }
+    }
+
+    fun stopScreenStream() {
+        ScreenState.streaming = false
+        inputExec.execute { writeRaw(Proto.stopScreenStream()) }
+    }
+
+    fun sendKey(key: Int, long: Boolean) {
+        inputExec.execute {
+            writeRaw(Proto.sendInput(key, Proto.TYPE_PRESS))
+            Thread.sleep(10)
+            writeRaw(Proto.sendInput(key, if (long) Proto.TYPE_LONG else Proto.TYPE_SHORT))
+            Thread.sleep(10)
+            writeRaw(Proto.sendInput(key, Proto.TYPE_RELEASE))
+            Thread.sleep(14)
+        }
     }
 
     override val connected: Boolean get() = running && conn != null
@@ -62,24 +105,79 @@ class FlipperUsb(private val mgr: UsbManager, private val device: UsbDevice) : F
         if (inEp == null || outEp == null) { c.close(); return false }
         // CDC: raise DTR|RTS, set 115200 8N1 (baud is cosmetic for a VCP but some stacks require it).
         val ci = comm?.id ?: 0
-        c.controlTransfer(0x21, 0x22, 0x03, ci, null, 0, 200)
+        ctrlIfId = ci
         val lineCoding = byteArrayOf(0x00, 0xC2.toByte(), 0x01, 0x00, 0x00, 0x00, 0x08)
         c.controlTransfer(0x21, 0x20, 0, ci, lineCoding, lineCoding.size, 200)
 
         conn = c; epIn = inEp; epOut = outEp
+        for (attempt in 0 until OPEN_ATTEMPTS) {
+            if (attempt > 0) Thread.sleep(700L * attempt)
+            if (startSession(c, ci)) { FlipperTransport.usb = this; return true }
+            endSession()
+        }
+        return false
+    }
+
+    /** One try at a live RPC session. True only once the Flipper has answered a request over it. */
+    private fun startSession(c: UsbDeviceConnection, ci: Int): Boolean {
+        // Always start from a hung-up line: a session left over from last time would swallow the command.
+        c.controlTransfer(0x21, 0x22, 0x00, ci, null, 0, 200)
+        Thread.sleep(300)
+        c.controlTransfer(0x21, 0x22, 0x03, ci, null, 0, 200)
         // The CDC endpoint is the Flipper CLI (text), not the RPC channel. Switch it into RPC mode,
         // then DRAIN the CLI banner + command echo + prompt before the protobuf reader starts — those
         // text bytes would otherwise be mis-parsed as varint message lengths and swallow every RPC
         // response (unlike BLE, which has a dedicated RPC characteristic with no CLI in front).
-        Thread.sleep(60)            // let DTR settle so the CLI is listening
-        drainInput(250)             // consume any connect banner/prompt already sitting in the buffer
+        // The Flipper builds its menu before the CLI starts, so the prompt can take a second or more.
+        awaitPrompt(5000)
         writeRaw("start_rpc_session\r".toByteArray())
         drainInput(600)             // consume the echoed command + the mode-switch, leaving a clean stream
         reasm.reset()
         running = true
         reader = Thread { readLoop() }.also { it.isDaemon = true; it.start() }
-        FlipperTransport.usb = this
-        return true
+        return answers(1500) || answers(1500)
+    }
+
+    private fun endSession() {
+        running = false
+        try { readReq?.cancel() } catch (_: Throwable) {}
+        try { reader?.join(700) } catch (_: Throwable) {}
+        reader = null
+        pending.clear()
+        hangUp()
+    }
+
+    /** Ask for the clock and wait for the reply: the cheapest proof that both directions work. */
+    private fun answers(maxMs: Long): Boolean {
+        val id = Proto.allocId()
+        val got = java.util.concurrent.CountDownLatch(1)
+        pending[id] = { got.countDown() }
+        return try {
+            writeRaw(Proto.getDateTimeRequest(id))
+            got.await(maxMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } finally { pending.remove(id) }
+    }
+
+    /** Read CLI text until its prompt shows up. Sends one Enter if the line stays silent. */
+    private fun awaitPrompt(maxMs: Int): Boolean {
+        val c = conn ?: return false
+        val ep = epIn ?: return false
+        val buf = ByteArray(ep.maxPacketSize.coerceAtLeast(64))
+        val seen = StringBuilder()
+        val start = System.currentTimeMillis()
+        var nudged = false
+        while (System.currentTimeMillis() - start < maxMs) {
+            val n = try { c.bulkTransfer(ep, buf, buf.size, 200) } catch (_: Throwable) { -1 }
+            if (n > 0) {
+                seen.append(String(buf, 0, n, Charsets.ISO_8859_1))
+                if (seen.length > 4096) seen.delete(0, seen.length - 1024)
+                if (">: " in seen) { drainInput(200); return true }
+            } else if (!nudged && System.currentTimeMillis() - start > 2500) {
+                nudged = true
+                writeRaw("\r".toByteArray())
+            }
+        }
+        return false
     }
 
     /** Read and discard CDC input until it goes quiet (~180ms idle) or [maxMs] elapses. Used to clear
@@ -97,9 +195,15 @@ class FlipperUsb(private val mgr: UsbManager, private val device: UsbDevice) : F
         }
     }
 
+    /** Drop DTR so the Flipper ends the RPC session on its side, as if the cable had been pulled. */
+    fun hangUp() {
+        try { conn?.controlTransfer(0x21, 0x22, 0x00, ctrlIfId, null, 0, 200) } catch (_: Throwable) {}
+    }
+
     fun close() {
         running = false
-        try { reader?.interrupt() } catch (_: Throwable) {}
+        try { readReq?.cancel() } catch (_: Throwable) {}
+        try { if (reader !== Thread.currentThread()) reader?.join(400) } catch (_: Throwable) {}
         try { conn?.close() } catch (_: Throwable) {}
         conn = null
         pending.clear()
@@ -109,17 +213,48 @@ class FlipperUsb(private val mgr: UsbManager, private val device: UsbDevice) : F
     private fun readLoop() {
         val c = conn ?: return
         val ep = epIn ?: return
-        val buf = ByteArray(ep.maxPacketSize.coerceAtLeast(64))
-        while (running) {
-            val n = try { c.bulkTransfer(ep, buf, buf.size, 200) } catch (_: Throwable) { -1 }
-            // a malformed frame must not throw out of this plain Thread (no uncaught handler = app dies)
-            if (n > 0) try { reasm.feed(buf.copyOf(n)) } catch (t: Throwable) {
-                android.util.Log.w("FlipperUsb", "dropped a bad frame", t)
+        // A queued UsbRequest, not bulkTransfer with a timeout: a timed-out bulkTransfer can throw away a
+        // packet that was already arriving, and one lost packet leaves every later reply unreadable.
+        val req = UsbRequest()
+        if (!req.initialize(c, ep)) return
+        readReq = req
+        val buf = ByteBuffer.allocate(ep.maxPacketSize.coerceAtLeast(64))
+        var queued = false
+        try {
+            while (running) {
+                if (!queued) {
+                    buf.clear()
+                    queued = req.queue(buf)
+                    if (!queued) { Thread.sleep(50); continue }
+                }
+                val done = try { c.requestWait(300) } catch (_: TimeoutException) { continue }
+                queued = false
+                if (done == null) { Thread.sleep(50); continue }
+                val n = buf.position()
+                if (n <= 0) continue
+                lastRxAt = System.currentTimeMillis()
+                // a malformed frame must not throw out of this plain Thread (no uncaught handler = app dies)
+                try { reasm.feed(buf.array().copyOf(n)) } catch (t: Throwable) {
+                    android.util.Log.w("FlipperUsb", "dropped a bad frame", t)
+                }
             }
+        } catch (t: Throwable) {
+            if (running) android.util.Log.w("FlipperUsb", "reader stopped", t)
+        } finally {
+            readReq = null
+            try { req.close() } catch (_: Throwable) {}
         }
     }
 
-    private fun writeRaw(b: ByteArray) {
+    private companion object {
+        const val OPEN_ATTEMPTS = 3
+    }
+
+    private val writeLock = Any()
+
+    private fun writeRaw(b: ByteArray) = synchronized(writeLock) { writeRawLocked(b) }
+
+    private fun writeRawLocked(b: ByteArray) {
         val c = conn ?: return
         val ep = epOut ?: return
         var off = 0
@@ -139,10 +274,16 @@ class FlipperUsb(private val mgr: UsbManager, private val device: UsbDevice) : F
         val id = Proto.allocId()
         val done = CompletableDeferred<Proto.RpcResp>()
         pending[id] = { r -> if (!r.hasNext) { pending.remove(id); done.complete(r) } }
+        val t0 = System.currentTimeMillis()
         return try {
             send(build(id))
-            withTimeoutOrNull(timeoutMs) { done.await() }
+            withTimeoutOrNull(timeoutMs) { done.await() }.also { noteCall(t0, it != null) }
         } finally { pending.remove(id) }
+    }
+
+    override suspend fun returnToDesktop() {
+        repeat(4) { sendKey(Proto.KEY_BACK, false); kotlinx.coroutines.delay(130) }
+        kotlinx.coroutines.delay(250)
     }
 
     override suspend fun appStart(name: String, args: String): Boolean =
@@ -201,14 +342,18 @@ class FlipperUsb(private val mgr: UsbManager, private val device: UsbDevice) : F
         val done = CompletableDeferred<Proto.RpcResp>()
         pending[id] = { r -> if (!r.hasNext) { pending.remove(id); done.complete(r) } }
         return try {
+            // Hold the write lock for the whole has_next chain: another command landing between two
+            // write frames makes the Flipper abort the write.
             withContext(Dispatchers.IO) {
-                var off = 0; val chunk = 2048
-                if (data.isEmpty()) writeRaw(Proto.writeRequest(id, path, ByteArray(0), false))
-                while (off < data.size) {
-                    val end = minOf(off + chunk, data.size)
-                    writeRaw(Proto.writeRequest(id, path, data.copyOfRange(off, end), end < data.size))
-                    off = end
-                    onProgress?.invoke(off.toLong(), data.size.toLong())
+                synchronized(writeLock) {
+                    var off = 0; val chunk = 2048
+                    if (data.isEmpty()) writeRawLocked(Proto.writeRequest(id, path, ByteArray(0), false))
+                    while (off < data.size) {
+                        val end = minOf(off + chunk, data.size)
+                        writeRawLocked(Proto.writeRequest(id, path, data.copyOfRange(off, end), end < data.size))
+                        off = end
+                        onProgress?.invoke(off.toLong(), data.size.toLong())
+                    }
                 }
             }
             val r = withTimeoutOrNull(30000) { done.await() }
@@ -221,9 +366,11 @@ class FlipperUsb(private val mgr: UsbManager, private val device: UsbDevice) : F
         val buf = ByteArrayOutputStream()
         val done = CompletableDeferred<Proto.RpcResp>()
         pending[id] = { r -> r.readData?.let { buf.write(it) }; if (!r.hasNext) { pending.remove(id); done.complete(r) } }
+        val t0 = System.currentTimeMillis()
         return try {
             send(Proto.readRequest(id, path))
             val r = withTimeoutOrNull(15000) { done.await() }
+            noteCall(t0, r != null)
             if (r != null && r.status == 0) buf.toByteArray() else null
         } finally { pending.remove(id) }
     }

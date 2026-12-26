@@ -1,7 +1,9 @@
 package com.foxfw.companion
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,6 +35,11 @@ class FlipperCli {
         // from different screens (Darkside, FM11, Tag Maker) and the background status poll can
         // never overlap and desync the RPC session.
         private val daemonLock = Mutex()
+
+        /** When the companion last answered. It needs a moment to close after that, and a launch inside
+         *  that window is refused as "loader busy" even though the Flipper is on its desktop. */
+        @Volatile private var lastReplyAt = 0L
+        private const val CLOSING_WINDOW_MS = 4000L
     }
 
     private var lineCb: ((String) -> Unit)? = null
@@ -53,16 +60,40 @@ class FlipperCli {
             link.storageMkdir(DIR)
             link.storageDelete(outFile, false)
             if (!link.storageWrite(CMD, "$line\n$captureMs\n".toByteArray(Charsets.UTF_8))) return@withLock null
-            if (!link.appStart(FAP, DIR)) { if (report) CompanionLink.report(false); return@withLock null }  // loader busy
-            var waited = 0
-            while (waited < captureMs + 6000) {
-                delay(400); waited += 400
-                val out = link.storageRead(outFile)
-                if (out != null) {
-                    if (report) CompanionLink.report(true)
-                    if (outFile != OUT) link.storageDelete(outFile, false)   // welcome.txt: read then delete on the Flipper too
-                    return@withLock String(out, Charsets.UTF_8)
+            var started = link.appStart(FAP, DIR)
+            while (!started && System.currentTimeMillis() - lastReplyAt < CLOSING_WINDOW_MS) {
+                delay(300)
+                started = link.appStart(FAP, DIR)
+            }
+            if (!started) {
+                if (CompanionCache.gateDone && CompanionCache.reinstallsThisLink < 2 && !link.storageStat(FAP)) {
+                    CompanionCache.reinstallsThisLink++
+                    CompanionCache.reinstallTick++
+                    return@withLock null
                 }
+                if (report) CompanionLink.report(false)
+                return@withLock null
+            }  // loader busy
+            var waited = 0
+            try {
+                while (waited < captureMs + 6000) {
+                    delay(400); waited += 400
+                    val out = link.storageRead(outFile)
+                    if (out != null) {
+                        lastReplyAt = System.currentTimeMillis()
+                        if (report) CompanionLink.report(true)
+                        if (outFile != OUT) link.storageDelete(outFile, false)   // welcome.txt: read then delete on the Flipper too
+                        return@withLock String(out, Charsets.UTF_8)
+                    }
+                }
+            } catch (e: CancellationException) {
+                // The page was left or Stop was tapped mid-command: tell the companion to finish now, so the
+                // Flipper isn't stuck behind it for the rest of a long sniff.
+                if (line.startsWith("ESP32 ")) withContext(NonCancellable) {
+                    link.storageWrite(STOP, byteArrayOf('x'.code.toByte()))
+                    lastReplyAt = System.currentTimeMillis()
+                }
+                throw e
             }
             if (report) CompanionLink.report(false)   // launched but no reply in time
             null

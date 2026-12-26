@@ -138,7 +138,7 @@ private fun parseMonoImage(bytes: ByteArray): ByteArray? {
 fun PainterScreen(fle: FlipperBle, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val connected = fle.conn == Conn.CONNECTED
+    val connected = fle.conn == Conn.CONNECTED || UsbLink.usbConnected
 
     val user = remember { PainterState.user }           // persists across navigation (don't lose art)
     var rev by remember { mutableStateOf(0) }           // bump to force a redraw after edits

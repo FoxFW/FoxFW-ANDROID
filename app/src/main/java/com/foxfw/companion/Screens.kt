@@ -135,10 +135,16 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
         label = "rx-spin-a")
 
     suspend fun loadBattery() {
-        battery = if (connected) {
-            val p = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { (FlipperTransport.active ?: fle).powerInfo() }
-            p?.firstOrNull { it.first.contains("charge", true) && !it.first.contains("voltage", true) }?.second?.let { "$it%" }
-        } else null
+        if (!connected) { battery = null; return }
+        // The DEVINFO one-shot already carries `info power`: wait for it instead of a separate power RPC,
+        // which only runs on firmware without that channel (cache never fills).
+        var waited = 0
+        while (CompanionCache.powerDetail == null && !CompanionCache.primed && (waited < 6000 || !CompanionCache.gateDone) && waited < 120_000) {
+            kotlinx.coroutines.delay(150); waited += 150
+        }
+        val p = CompanionCache.powerDetail?.takeIf { it.isNotEmpty() }
+            ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { (FlipperTransport.active ?: fle).powerInfo() }
+        battery = p?.firstOrNull { it.first.contains("charge", true) && !it.first.contains("voltage", true) }?.second?.let { "$it%" }
     }
     suspend fun loadRx() {
         // #356: one WELCOME launch (welcome.txt) refreshes receiver status + device + power + counts
@@ -149,7 +155,10 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
             CompanionCache.rx = one.rx
             if (CompanionCache.protocols == null) CompanionCache.protocols = one.rx.protocols
             deviceDetail.clear(); deviceDetail.addAll(one.deviceDetail)
-            if (one.powerDetail.isNotEmpty()) { powerDetail.clear(); powerDetail.addAll(one.powerDetail) }
+            if (one.powerDetail.isNotEmpty()) {
+                powerDetail.clear(); powerDetail.addAll(one.powerDetail)
+                CompanionCache.powerDetail = one.powerDetail
+            }
             one.subs?.let { CompanionCache.savedSubs = it }
             one.wallpapers?.let { CompanionCache.wallpapers = it }
             return
@@ -166,8 +175,11 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
             CompanionCache.espDetect = null; rxDetectKick++   // synchronous null so the Detecting window re-arms
             scope.launch { refreshRot.snapTo(0f); refreshRot.animateTo(360f, tween(1000)) }
             scope.launch {
-                try { loadRx(); CompanionCache.espDetect = classifyEspRelay() }
-                finally { rxRefreshing = false }
+                try { loadRx(); CompanionCache.espDetect = resolveEsp(CompanionCache.rx?.esp32) }
+                finally {
+                    if (CompanionCache.espDetect == null) CompanionCache.espDetect = mapEspVerdict(CompanionCache.rx?.esp32)
+                    rxRefreshing = false
+                }
             }
         }
     }
@@ -193,15 +205,14 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
             refreshing = false
         }
     }
-    LaunchedEffect(connected) {
+    LaunchedEffect(connected, UsbLink.session) {
         loadBattery()
         // "Saved .sub" = .sub files under /ext/subghz (recursive). Show the last-known count instantly;
         // #356: prefer the welcome.txt count (set by the primer) and only walk the SD directly if welcome
         // never landed (deviceDetail is its signal) or carried no count.
         captures = CompanionCache.savedSubs ?: 0
         if (connected) {
-            var waited = 0
-            while (CompanionCache.deviceDetail == null && waited < 6000) { kotlinx.coroutines.delay(150); waited += 150 }
+            CompanionCache.awaitDeviceDetail()
             if (CompanionCache.deviceDetail == null || CompanionCache.savedSubs == null) {
                 CompanionCache.savedSubs = countFlipperSubs()
             }
@@ -222,13 +233,12 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
     // #329: one DEVINFO companion call returns device_info + power + receiver status together (a single
     // companion launch = one loader-wheel instead of two RPC round-trips plus a separate RXSTATUS). Falls
     // back to the per-call RPC path on older firmware that doesn't know the channel.
-    LaunchedEffect(connected) {
+    LaunchedEffect(connected, UsbLink.session) {
         if (connected) {
             // #351: the session primer (MainActivity) fills the device/power/receiver cache from ONE
             // DEVINFO launch. Read it here rather than firing our own — wait briefly for the primer,
             // then fall back to a direct one-shot / RPC only if the cache never filled (older firmware).
-            var waited = 0
-            while (CompanionCache.deviceDetail == null && waited < 6000) { kotlinx.coroutines.delay(150); waited += 150 }
+            CompanionCache.awaitDeviceDetail()
             val cached = CompanionCache.deviceDetail
             if (cached != null) {
                 deviceDetail.clear(); deviceDetail.addAll(cached)
@@ -254,11 +264,13 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
         } else { deviceDetail.clear(); powerDetail.clear(); showDeviceInfo = false }
     }
     // Firmware update availability, full ESP32 identity + wallpaper count for the DEVICE tiles.
-    LaunchedEffect(connected) {
+    LaunchedEffect(connected, UsbLink.session) {
         if (connected) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FwRepo.load(ctx) }  // prefs only, no RPC
             CompanionCache.fwLatest = FwRepo.latestTag
             if (CompanionCache.connectedAtMs == null) CompanionCache.connectedAtMs = System.currentTimeMillis()
+            var gw = 0
+            while (!CompanionCache.gateDone && gw < 120_000) { kotlinx.coroutines.delay(150); gw += 150 }
             if (CompanionCache.espDetect == null || CompanionCache.wallpapers == null) {
                 // Wait for the receiver-status daemon probe (CC1101 + ESP32 over GPIO) to finish before
                 // running our own daemon calls — a concurrent one on connect races it and drops detection.
@@ -269,7 +281,10 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
                 // (rx.esp32) — no extra probe, so the tile settles as soon as DEVINFO returns. If the
                 // verdict is wrong (e.g. a slow Fox board read as none), tapping the receiver refresh
                 // icon a second time within 10s runs the deep probe.
-                if (CompanionCache.espDetect == null) CompanionCache.espDetect = mapEspVerdict(CompanionCache.rx?.esp32)
+                if (CompanionCache.espDetect == null) {
+                    CompanionCache.espDetect = if (CompanionCache.rx?.esp32 == "notfox") classifyEspRelay()
+                        else mapEspVerdict(CompanionCache.rx?.esp32)
+                }
                 if (CompanionCache.wallpapers == null) {
                     val wp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FlipperTransport.active?.storageList("/ext/wallpapers") }
                     if (wp != null) CompanionCache.wallpapers = wp.count { !it.isDir && it.name.endsWith(".xbm", true) }
@@ -318,7 +333,7 @@ fun DeviceScreen(fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Uni
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(7.dp))
                             Text(
-                                if (connected) "FoxFW 2.1 · f7 · ${if (usb) "USB" else "BLE"} RPC\nregion unlocked" else "Tap to connect to BLE or insert USB",
+                                if (connected) "FoxFW ${CompanionCache.fwVersion?.let { v -> Regex("""\d+(\.\d+)+""").find(v)?.value?.let { "v$it" } } ?: "v2.1"} · f7 · ${if (usb) "USB" else "BLE"} RPC\nregion unlocked" else "Tap to connect to BLE or insert USB",
                                 color = Fox.muted, fontFamily = FoxMono, fontSize = 11.sp,
                             )
                         }
@@ -489,6 +504,9 @@ private fun mapEspVerdict(esp: String?): EspDetect = when (esp) {
     else -> { CompanionCache.espFwName = null; EspDetect.PENDING }   // "none"/"wait" -> nothing detected
 }
 
+/** Refresh icon: the companion's "fox" is a confirmed banner; anything else gets the deep probe. */
+private suspend fun resolveEsp(esp: String?): EspDetect = if (esp == "fox") mapEspVerdict(esp) else classifyEspRelay()
+
 private suspend fun classifyEspRelay(): EspDetect {
     val cli = FlipperCli()
     suspend fun probe(cmd: String, ms: Int): String =
@@ -507,11 +525,14 @@ private suspend fun classifyEspRelay(): EspDetect {
     if ("fox esp32 firmware" in r1) { CompanionCache.espFwName = "FoxFW"; return EspDetect.FOX }
     if ("marauder" in r1 || "bruce" in r1) return nonFox(r1)
     val r2 = probe("stopscan", 1200)
-    if ("fox esp32 firmware" in r2) { CompanionCache.espFwName = "FoxFW"; return EspDetect.FOX }   // a late Fox banner landed
+    // Only Fox firmware answers an unknown command with "ECHO:<command>".
+    if ("fox esp32 firmware" in r2 || "echo:" in r2) { CompanionCache.espFwName = "FoxFW"; return EspDetect.FOX }   // a late Fox banner landed
     if ("marauder" in r2 || "stopscan" in r2 || "sniff" in r2 || "evilportal" in r2 || ("scan" in r2 && "stop" in r2))
         return nonFox(r1, r2)
-    val r3 = probe("AT", 800)
-    if ("at version" in r3 || Regex("(^|\\n)ok\\b").containsMatchIn(r3)) return nonFox(r1, r2, r3)
+    // Fox firmware answers a bare AT with OK too, so only AT+GMR can tell the two apart.
+    val r3 = probe("AT+GMR", 800)
+    if ("fox esp32 firmware" in r3 || "echo:" in r3) { CompanionCache.espFwName = "FoxFW"; return EspDetect.FOX }
+    if ("at version" in r3) return nonFox(r1, r2, r3)
     // No identifiable firmware at all (silence / CC1101-mode garbage) → WAITING, never a false NOT FOXFW.
     CompanionCache.espFwName = null
     return if (r1.isBlank() && r2.isBlank() && r3.isBlank()) EspDetect.PENDING else EspDetect.ERROR

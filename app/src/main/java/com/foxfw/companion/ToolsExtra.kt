@@ -176,7 +176,7 @@ private fun KvLine(k: String, v: String) {
 fun SignalGenScreen(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    val connected = FoxApplication.instance.ble.conn == Conn.CONNECTED
+    val connected = FoxApplication.instance.ble.conn == Conn.CONNECTED || UsbLink.usbConnected
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(if (connected) "Replay a capture, or generate a gate attack." else "Connect the Flipper (Device tab) to transmit.") }
 

@@ -28,6 +28,8 @@ object FoxEsp32Dialect {
      */
     data class Out(val send: List<String>, val localReply: String? = null)
 
+    const val CAPTURE_SNIFF_SECONDS = 20
+
     private fun fox(vararg lines: String) = Out(lines.toList())
     private fun swallow(reply: String) = Out(emptyList(), reply)
     private fun unsupported(cmd: String) = Out(emptyList(), "[fox] not supported on Fox ESP32 FW: $cmd")
@@ -99,8 +101,14 @@ object FoxEsp32Dialect {
 
         // Capture/harvest form: "sniffpmkid -c <ch> -d" (deauth-assisted). Fox has no channel/deauth
         // args on its capture; map "-d" to a deauth burst + full passive capture, else just capture.
-        if (lc.startsWith("sniffpmkid ") || lc.startsWith("sniffpmkid-"))
-            return if (" -d" in lc) fox("WIFIATTACK:DEAUTH", "WIFIPCAP") else fox("WIFIPCAP")
+        if (lc.startsWith("sniffpmkid ") || lc.startsWith("sniffpmkid-")) {
+            val ch = Regex("""-c\s+(\d+)""").find(lc)?.groupValues?.get(1)
+            val seq = ArrayList<String>()
+            if (ch != null) seq.add("WIFICHANNEL:$ch")
+            if (" -d" in lc) seq.add("WIFIATTACK:DEAUTH")
+            seq.add("WIFISNIFF:PMKID:$CAPTURE_SNIFF_SECONDS")
+            return fox(*seq.toTypedArray())
+        }
 
         // ---- sniff family ----
         when (lc) {

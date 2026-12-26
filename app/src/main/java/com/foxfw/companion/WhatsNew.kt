@@ -59,7 +59,7 @@ import com.foxfw.companion.ui.GradientText
  * Keep [VERSION] in lockstep with build.gradle versionName and the FoxFW tag.
  */
 object WhatsNew {
-    const val VERSION = "4.0"
+    const val VERSION = "4.1"
     private const val PREFS = "foxfw_prefs"
     private const val KEY = "whatsnew_seen_v"
 
@@ -75,6 +75,27 @@ object WhatsNew {
     data class Item(val icon: ImageVector, val title: String, val body: String, val tag: String)
 
     val items = listOf(
+        Item(
+            Icons.Outlined.Usb,
+            "USB works everywhere",
+            "Screen mirror, the remote and the tools now work over the cable as well as Bluetooth. If the link " +
+                "ever stalls, tap the USB button to reset it without unplugging.",
+            "CONNECT",
+        ),
+        Item(
+            Icons.Outlined.Hub,
+            "ESP32 boards found every time",
+            "Detection always finishes with a clear answer, and Capture handshake picks the network on the board " +
+                "for you. Handshakes are saved on the phone.",
+            "ESP32",
+        ),
+        Item(
+            Icons.Outlined.Memory,
+            "Fox Companion installs itself",
+            "If the companion app on the Flipper is missing or out of date, it's installed for you when you connect. " +
+                "Needs FoxFW 2.1.2 or newer.",
+            "DEVICE",
+        ),
         Item(
             Icons.Outlined.Brush,
             "A whole new look",

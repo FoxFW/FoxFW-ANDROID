@@ -17,6 +17,7 @@ class Esp32BleLink : Esp32Link {
     }
 
     private var lineCb: ((String) -> Unit)? = null
+    private var carry = ""
     private val cli = FlipperCli() // the proven one-shot daemon client; we just use the ESP32 channel
 
     override val connected: Boolean get() = FlipperTransport.active?.connected == true
@@ -37,9 +38,20 @@ class Esp32BleLink : Esp32Link {
             lineCb?.invoke("[relay] no Flipper link — connect it on the Device tab")
             return
         }
-        val out = cli.exchangeQuiet("ESP32 $command", captureMs)
+        var out = cli.exchangeQuiet("ESP32 $command", captureMs)
+        // The Flipper's own WiFi check can hold the board's port for a moment: ask again instead of losing the command.
+        if (out != null && "UART busy" in out) {
+            kotlinx.coroutines.delay(800)
+            out = cli.exchangeQuiet("ESP32 $command", captureMs)
+        }
         if (out != null) {
-            out.split('\n').forEach { val t = it.trimEnd(); if (t.isNotEmpty()) lineCb?.invoke(t) }
+            val parts = (carry + out).split('\n').toMutableList()
+            carry = ""
+            if (!out.endsWith("\n") && parts.isNotEmpty()) {
+                val tail = parts.last()
+                if (tail.startsWith("WPA*") && tail.length < 4096) { carry = tail; parts.removeAt(parts.size - 1) }
+            }
+            parts.forEach { val t = it.trimEnd(); if (t.isNotEmpty()) lineCb?.invoke(t) }
         } else {
             lineCb?.invoke("[relay] no reply — return the Flipper to its desktop, then retry")
         }

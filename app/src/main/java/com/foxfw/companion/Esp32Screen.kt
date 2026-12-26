@@ -270,39 +270,60 @@ private fun Esp32ScreenBody(onClose: () -> Unit, refreshing: Boolean, onReload: 
             return
         }
         val targeted = selected.isNotEmpty()
-        val tgt = capTargetAp() ?: run { status = "Scan first, then capture — it needs a target channel."; return }
-        val ch = tgt.channel
+        var tgt = capTargetAp() ?: run { status = "Scan first, then capture — it needs a target channel."; return }
+        var ch = tgt.channel
         Esp32Hub.capTargetName = tgt.essid; Esp32Hub.capTargetRssi = tgt.rssi
         capturing = true
         captureJob = scope.launch {
             try {
                 val l = link
+                // Always (re)select on the board first: an earlier tap may not have reached it, and the board
+                // forgets its list when it restarts. If it refuses, scan again and find the same network.
+                suspend fun select(): Boolean {
+                    val from = lines.size
+                    sendOne(Esp32.selectAp(tgt.index), 1200)
+                    if (l !is Esp32BleLink) delay(400)
+                    val out = lines.drop(from.coerceAtMost(lines.size)).joinToString(" ").lowercase()
+                    return "error" !in out && "busy" !in out && "no reply" !in out
+                }
+                if (!select()) {
+                    status = "The board lost its network list — scanning again…"
+                    seenAps.clear()
+                    sendOne("scanap", 8000)
+                    if (l !is Esp32BleLink) delay(8000)
+                    val again = seenAps.values.firstOrNull { it.essid == tgt.essid && it.channel == tgt.channel }
+                        ?: seenAps.values.filter { it.essid == tgt.essid }.maxByOrNull { it.rssi }
+                    if (again == null) { status = "Couldn't find ${tgt.essid} any more — scan again and pick it."; return@launch }
+                    tgt = again; ch = again.channel
+                    if (targeted) { selected.clear(); selected[again.index] = true }
+                    if (!select()) { status = "The board didn't take the network selection — try again."; return@launch }
+                }
                 val startCmd = "sniffpmkid -c $ch -d"
                 log("› $startCmd")
                 if (l is Esp32BleLink) {
-                    // Relay: run in short daemon calls so the Flipper's loader frees between each (never
-                    // stuck), Stop is responsive, and the whole capture is bounded to ~30s. Start the
-                    // sniff, check the board accepted it, then just LISTEN in chunks (empty = capture only).
+                    // Relay: one daemon call per board line, each with a window long enough for that line to
+                    // finish (channel, the 5 s deauth, then the whole PMKID/handshake sniff), so no WPA* line
+                    // can fall into the gap between two companion launches.
                     val before = lines.size
+                    status = "Capturing on ch $ch — ${if (targeted) "${selected.size} target(s)" else "strongest AP"}, about ${FoxEsp32Dialect.CAPTURE_SNIFF_SECONDS + 8}s"
                     sendOne(startCmd, 3000)
                     val startOut = if (lines.size > before) lines.subList(before.coerceAtMost(lines.size), lines.size).joinToString(" ").lowercase() else ""
                     if ("[cancelled]" in startOut) { status = "Capture cancelled from the Flipper — tap Capture to retry."; return@launch }
-                    if ("unknown" in startOut || "invalid" in startOut || "not a command" in startOut || "error" in startOut) {
+                    val deauthSkipped = "error:disabled" in startOut || "error:noapselected" in startOut
+                    // "PMKID:ssid_unknown" / "HANDSHAKE:ssid_unknown" are captures, not the board refusing the command.
+                    val replies = startOut.replace("ssid_unknown", "")
+                    val realErrors = Regex("""error[:a-z]*""").findAll(startOut).map { it.value }
+                        .filter { it != "error:disabled" && it != "error:noapselected" }.toList()
+                    if ("unknown" in replies || "invalid" in replies || "not a command" in replies || realErrors.isNotEmpty()) {
                         status = "The board didn't accept 'sniffpmkid' — pick a different capture command from the Commands List."
                         return@launch
                     }
-                    val chunks = 6
-                    for (i in 0 until chunks) {
-                        if (!capturing) break
-                        status = "Capturing on ch $ch — ${if (targeted) "${selected.size} target(s)" else "strongest AP"}, ~${(chunks - i) * 4}s left (tap to Stop)"
-                        val mark = lines.size
-                        sendOne("", 4000) // listen only
-                        // Flipper-side cancel: the user hit Back on the "Operation in progress" screen.
-                        val chunkOut = if (lines.size > mark) lines.subList(mark.coerceAtMost(lines.size), lines.size).joinToString(" ") else ""
-                        if ("[cancelled]" in chunkOut) { status = "Capture cancelled from the Flipper — tap Capture to retry."; return@launch }
-                    }
                     sendOne(Esp32.STOP, 1200)
-                    if (capturing) status = "Capture done. A caught handshake shows ⚡ above — pull the .pcap → Load .pcap to crack."
+                    if (capturing) status = if ("ssid_unknown" in startOut && "wpa*0" !in startOut)
+                        "Caught one, but the board doesn't know that network's name, so there was nothing to save. Scan again, then capture."
+                    else if (deauthSkipped)
+                        "Capture done without a deauth (attacks are off on the board, or no network selected). Any PMKID/handshake caught is saved on the phone."
+                    else "Capture done. Any PMKID/handshake caught shows ⚡ above and is saved on the phone."
                 } else {
                     sendOne(startCmd); status = "Capturing over USB — handshakes stream live; tap Stop when done."
                 }
@@ -327,7 +348,7 @@ private fun Esp32ScreenBody(onClose: () -> Unit, refreshing: Boolean, onReload: 
             while (harvesting && isActive) {
                 val before = lines.size
                 val l = link
-                if (l is Esp32BleLink) { sendOne(cmd, 22_000); sendOne(Esp32.STOP, 800) } else { sendOne(cmd); delay(22_000); sendOne(Esp32.STOP); delay(400) }
+                if (l is Esp32BleLink) { sendOne(cmd, 3000); sendOne(Esp32.STOP, 800) } else { sendOne(cmd); delay(22_000); sendOne(Esp32.STOP); delay(400) }
                 val slice = if (lines.size > before) lines.subList(before, lines.size).joinToString("\n") else ""
                 // Flipper-side cancel: user hit Back on the "Operation in progress" screen — stop here.
                 if ("[cancelled]" in slice) { harvesting = false; status = "Auto-harvest cancelled from the Flipper — tap to retry."; break }

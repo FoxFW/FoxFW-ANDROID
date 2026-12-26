@@ -121,7 +121,7 @@ private fun frameBitmapRows(fb: ByteArray, y0: Int, y1: Int): Bitmap? {
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun RemoteScreen(fle: FlipperBle, onClose: () -> Unit, launchApp: String? = null) {
-    val connected = fle.conn == Conn.CONNECTED
+    val connected = fle.conn == Conn.CONNECTED || UsbLink.usbConnected
 
     // Start the stream on enter, stop + release on leave.
     DisposableEffect(connected) {
@@ -167,11 +167,18 @@ fun RemoteScreen(fle: FlipperBle, onClose: () -> Unit, launchApp: String? = null
         android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
     // Rotate-to-landscape hint: when the Flipper opens a keyboard while the phone is in PORTRAIT, briefly
-    // pop a "rotate for the big keyboard" animation in the centre (plays twice, then disappears). Skipped
+    // pop a "rotate for the big keyboard" animation in the centre (plays twice, then disappears; once per app run). Skipped
     // if already in landscape (the big keyboard is already up). KeyboardPanel reports the text-screen state.
     var flipperOnText by remember { mutableStateOf(false) }
     var rotateHint by remember { mutableStateOf(false) }
-    LaunchedEffect(flipperOnText) { rotateHint = flipperOnText && !landscape }
+    LaunchedEffect(flipperOnText) {
+        if (flipperOnText && !landscape && !RotateHintSession.shown) {
+            RotateHintSession.shown = true
+            rotateHint = true
+        } else if (!flipperOnText) {
+            rotateHint = false
+        }
+    }
     LaunchedEffect(landscape) { if (landscape) rotateHint = false }
 
     Box(Modifier.fillMaxSize()) {
@@ -731,6 +738,8 @@ private fun FoxKey(
             fontFamily = FoxMono, fontSize = 18.sp, fontWeight = FontWeight.Medium)
     }
 }
+
+private object RotateHintSession { var shown = false }
 
 /** Brief "rotate your phone" hint: a phone glyph tips from portrait to landscape twice (with a curved
  *  arrow cue), then calls [onDone]. Shown centred when the Flipper opens a keyboard while still portrait. */

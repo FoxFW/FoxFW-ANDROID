@@ -45,7 +45,7 @@ import kotlinx.coroutines.launch
 fun InventoryScreen(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ble = FoxApplication.instance.ble
-    val connected = ble.conn == Conn.CONNECTED
+    val connected = ble.conn == Conn.CONNECTED || UsbLink.usbConnected
 
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(if (connected) "Scan to inventory the captures on your SD." else "Connect the Flipper (Device tab) first.") }

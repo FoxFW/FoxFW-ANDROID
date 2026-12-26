@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.draw.alpha
@@ -299,6 +300,7 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
     }
     var showExit by remember { mutableStateOf(false) }
     var showDisconnect by remember { mutableStateOf(false) }
+    var showUsbReset by remember { mutableStateOf(false) }
     var toolsCategory by remember { mutableStateOf("general") }
     var trimFromDecode by remember { mutableStateOf(false) }   // Trimmer opened from Decode → BACK returns there
 
@@ -346,15 +348,24 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
     val onCompanionRetry: () -> Unit = {
         if (!companionRetrying && linked) companionScope.launch {
             companionRetrying = true
-            if (CompanionLink.hasPending) CompanionLink.flush()
-            else {
-                val s = runCatching { sessionCli.receiverStatus() }.getOrNull()
-                if (s != null) {
+            try {
+                suspend fun attempt(): Boolean {
+                    if (CompanionLink.hasPending) return CompanionLink.flush()
+                    val s = runCatching { sessionCli.receiverStatus() }.getOrNull() ?: return false
                     CompanionCache.rx = s
                     if (CompanionCache.protocols == null) CompanionCache.protocols = s.protocols
+                    return true
                 }
-            }
-            companionRetrying = false
+                // Already on the desktop? Then the first try works. Otherwise back out of the open app and go again.
+                var ok = attempt()
+                var tries = 0
+                while (!ok && tries < 2 && linked) {
+                    tries++
+                    (FlipperTransport.active ?: break).returnToDesktop()
+                    kotlinx.coroutines.delay(900)
+                    ok = attempt()
+                }
+            } finally { companionRetrying = false }
         }
     }
 
@@ -370,16 +381,34 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
         }
     }
 
+    // Tabs that talk to the Flipper stay locked until the first DEVINFO load lands; never longer than 15 s.
+    LaunchedEffect(linked, UsbLink.session) {
+        if (linked && !CompanionCache.primed) {
+            kotlinx.coroutines.withTimeoutOrNull(120_000) {
+                androidx.compose.runtime.snapshotFlow { CompanionCache.gateDone }.first { it }
+            }
+            kotlinx.coroutines.delay(15_000)
+            if (linked) CompanionCache.primed = true
+        }
+    }
+
     // Fetch receiver status + protocol count ONCE per connection, cached session-wide. Screens read
     // the cache instead of fetching on every visit — that re-launched the daemon and flashed the
     // Flipper's loader wheel each time you returned to DEVICE. Cleared on disconnect (protocols stays).
-    LaunchedEffect(linked) {
+    LaunchedEffect(linked, UsbLink.session) {
         if (linked) {
             // #351: one DEVINFO launch primes receiver status + device_info + power together and caches
             // them session-wide, so landing on DEVICE reads the cache instead of firing a second wheel.
             // Older firmware (no DEVINFO channel) falls back to the lightweight RXSTATUS.
+            kotlinx.coroutines.withTimeoutOrNull(120_000) {
+                androidx.compose.runtime.snapshotFlow { CompanionCache.gateDone }.first { it }
+            }
             if (CompanionCache.rx == null || CompanionCache.deviceDetail == null) {
-                val one = runCatching { sessionCli.deviceInfoOneShot() }.getOrNull()
+                var one = runCatching { sessionCli.deviceInfoOneShot() }.getOrNull()
+                if ((one == null || one.deviceDetail.isEmpty()) && CompanionCache.companionJustInstalled) {
+                    kotlinx.coroutines.delay(1000)
+                    one = runCatching { sessionCli.deviceInfoOneShot() }.getOrNull()
+                }
                 if (one != null && one.deviceDetail.isNotEmpty()) {
                     if (CompanionCache.rx == null) CompanionCache.rx = one.rx
                     if (CompanionCache.protocols == null) CompanionCache.protocols = one.rx.protocols
@@ -387,17 +416,27 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
                     one.wallpapers?.let { CompanionCache.wallpapers = it }
                     CompanionCache.powerDetail = one.powerDetail
                     CompanionCache.deviceDetail = one.deviceDetail   // set last: "welcome landed" signal for the DEVICE effects
-                } else if (CompanionCache.rx == null) {
-                    val s = runCatching { sessionCli.receiverStatus() }.getOrNull()
-                    if (s != null) {
-                        CompanionCache.rx = s
-                        if (CompanionCache.protocols == null) CompanionCache.protocols = s.protocols
+                } else {
+                    if (CompanionCache.rx == null) {
+                        val s = runCatching { sessionCli.receiverStatus() }.getOrNull()
+                        if (s != null) {
+                            CompanionCache.rx = s
+                            if (CompanionCache.protocols == null) CompanionCache.protocols = s.protocols
+                        }
+                    }
+                    if (CompanionCache.deviceDetail == null) {
+                        val link = FlipperTransport.active ?: fle
+                        val d = runCatching { link.deviceInfo() }.getOrNull()
+                        if (CompanionCache.powerDetail == null)
+                            CompanionCache.powerDetail = runCatching { link.powerInfo() }.getOrNull()
+                        if (!d.isNullOrEmpty()) CompanionCache.deviceDetail = d
                     }
                 }
             }
+            CompanionCache.primed = true
             // Hardware id + radio/BLE stack FW + FoxFW version are static per device: derive them from
             // the cached one-shot device_info (or a one-time device_info RPC fallback) and keep them all session.
-            if (CompanionCache.hw == null || CompanionCache.radioFw == null || CompanionCache.fwVersion == null) {
+            if (CompanionCache.hw == null || CompanionCache.radioFw == null || CompanionCache.fwVersion == null || CompanionCache.fwInstallDate == null) {
                 val info = CompanionCache.deviceDetail
                     ?: runCatching { (FlipperTransport.active ?: fle).deviceInfo() }.getOrNull()
                 if (info != null) {
@@ -420,6 +459,8 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
                     }
                     // Installed FoxFW version (device_info "fox_version"), for the DEVICE firmware tiles.
                     if (CompanionCache.fwVersion == null) k("foxversion")?.let { CompanionCache.fwVersion = it }
+                    if (CompanionCache.fwInstallDate == null)
+                        CompanionCache.fwInstallDate = info.firstOrNull { it.first.contains("build_date", true) || it.first.endsWith("_date", true) }?.second
                 }
             }
         } else {
@@ -434,10 +475,13 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
         containerColor = Fox.bg,
         bottomBar = {
             if (!EspImmersive.on) Column {
-                if (CompanionLink.accessDenied || CompanionLink.pendingCount > 0)
+                if (linked && (CompanionLink.accessDenied || CompanionLink.pendingCount > 0))
                     CompanionBanner(CompanionLink.pendingCount, companionRetrying, onCompanionRetry)
                 // Switching tabs remembers the open tool: returning to TOOLS reopens where you were.
-                FoxTabBar(tab) { nt -> trimFromDecode = false; tab = nt }
+                val tabsLocked = linked && !CompanionCache.primed
+                if (tabsLocked) androidx.compose.material3.LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.dp), color = Fox.amber, trackColor = Fox.line)
+                FoxTabBar(tab, tabsLocked) { nt -> trimFromDecode = false; tab = nt }
             }
         },
     ) { inner ->
@@ -445,7 +489,7 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
             Modifier.fillMaxSize().padding(inner)
                 .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
         ) {
-            if (!EspImmersive.on) AppHeader(tab, tab == Tab.TOOLS && toolsTarget != null, fle, onConnect, { showDisconnect = true }, { tab = Tab.DEVICE }, toolsCategory, { toolsCategory = it }) { leaveTool() }
+            if (!EspImmersive.on) AppHeader(tab, tab == Tab.TOOLS && toolsTarget != null, fle, onConnect, { showDisconnect = true }, { showUsbReset = true }, { tab = Tab.DEVICE }, toolsCategory, { toolsCategory = it }) { leaveTool() }
             if (!EspImmersive.on) AppUpdateBanner()
             Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
@@ -482,6 +526,15 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
             containerColor = Fox.surface,
         )
 
+        if (showUsbReset) AlertDialog(
+            onDismissRequest = { showUsbReset = false },
+            title = { Text("Reset USB connection?", color = Fox.fg) },
+            text = { Text("This closes the USB link to the Flipper and opens it again. You don't need to unplug the cable.", color = Fox.muted, fontSize = 13.sp) },
+            confirmButton = { TextButton(onClick = { showUsbReset = false; UsbLink.reset() }) { Text("Reset", color = Fox.amber) } },
+            dismissButton = { TextButton(onClick = { showUsbReset = false }) { Text("Cancel", color = Fox.muted) } },
+            containerColor = Fox.surface,
+        )
+
         // Connect-time "update ready?" prompt (Yes / No / Remind me) → Yes opens Firmware Update.
         FwUpdateDialog(fle) { tab = Tab.TOOLS; toolsTarget = "fwupdate" }
     }
@@ -496,7 +549,7 @@ fun FoxApp(fle: FlipperBle, onConnect: () -> Unit, onExit: () -> Unit) {
 }
 
 @Composable
-private fun AppHeader(tab: Tab, inTool: Boolean, fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Unit, onGoDevice: () -> Unit, toolsCategory: String, onToolsCategory: (String) -> Unit, onBack: () -> Unit) {
+private fun AppHeader(tab: Tab, inTool: Boolean, fle: FlipperBle, onConnect: () -> Unit, onDisconnect: () -> Unit, onUsbReset: () -> Unit, onGoDevice: () -> Unit, toolsCategory: String, onToolsCategory: (String) -> Unit, onBack: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     // Live capture count for the Archive subtitle, refreshed when that tab opens.
@@ -534,7 +587,7 @@ private fun AppHeader(tab: Tab, inTool: Boolean, fle: FlipperBle, onConnect: () 
     }
     LaunchedEffect(connPhase) {
         when (connPhase) {
-            1 -> { connLabel = "CONNECTING"; kotlinx.coroutines.delay(3000); connLabel = "" }
+            1 -> { connLabel = "CONNECTING"; kotlinx.coroutines.delay(10_000); connLabel = "" }
             2 -> { connLabel = "CONNECTED"; kotlinx.coroutines.delay(3000); connLabel = "" }
             else -> connLabel = ""
         }
@@ -578,8 +631,8 @@ private fun AppHeader(tab: Tab, inTool: Boolean, fle: FlipperBle, onConnect: () 
             Text(sub.uppercase(), color = Fox.muted, fontFamily = FoxMono, fontSize = 10.sp,
                 fontWeight = FontWeight.Medium, letterSpacing = 1.2.sp)
         }
-        // BLE pill (always visible) + USB indicator. BLE: green when linked, else orange; it expands to
-        // show CONNECTING/CONNECTED for ~3s then shrinks back to the icon. Tapping the BLE pill while
+        // BLE pill (always visible) + USB indicator. BLE: green when linked, else orange; it shows
+        // CONNECTING while the link comes up (up to 10s), CONNECTED for ~3s, then shrinks back to the icon. Tapping the BLE pill while
         // disconnected jumps to the Device tab and starts connecting; while linked it disconnects.
         val bleTint = if (bleConnected) Fox.live else Fox.amber
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -606,6 +659,10 @@ private fun AppHeader(tab: Tab, inTool: Boolean, fle: FlipperBle, onConnect: () 
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                 color = if (usbConnected) Fox.liveDim else Fox.surface,
                 border = androidx.compose.foundation.BorderStroke(1.dp, (if (usbConnected) Fox.live else Fox.amber).copy(alpha = 0.5f)),
+                modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).clickable {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    if (usbConnected) onUsbReset() else UsbLink.scan(ctx)
+                },
             ) {
                 Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.Usb, if (usbConnected) "USB connected" else "USB disconnected",
@@ -670,7 +727,7 @@ private fun CompanionBanner(pending: Int, retrying: Boolean, onRetry: () -> Unit
             }
         }
         Spacer(Modifier.width(8.dp))
-        // RETRY re-sends the command, which makes the Flipper reopen the daemon. Manual only.
+        // RETRY backs the Flipper out to its desktop, then runs the companion again. Manual only.
         Box(
             Modifier
                 .clip(RoundedCornerShape(7.dp))
@@ -679,17 +736,22 @@ private fun CompanionBanner(pending: Int, retrying: Boolean, onRetry: () -> Unit
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             contentAlignment = Alignment.Center,
         ) {
+            // The label stays laid out (just invisible) so the button keeps its width while the spinner turns.
             Text(
-                if (retrying) "…" else "RETRY",
-                color = Fox.violet, fontFamily = FoxMono, fontSize = 11.sp,
+                "RETRY",
+                color = if (retrying) androidx.compose.ui.graphics.Color.Transparent else Fox.violet,
+                fontFamily = FoxMono, fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp,
+            )
+            if (retrying) androidx.compose.material3.CircularProgressIndicator(
+                Modifier.size(13.dp), color = Fox.violet, strokeWidth = 2.dp,
             )
         }
     }
 }
 
 @Composable
-private fun FoxTabBar(selected: Tab, onSelect: (Tab) -> Unit) {
+private fun FoxTabBar(selected: Tab, locked: Boolean, onSelect: (Tab) -> Unit) {
     val idx = Tab.entries.indexOf(selected).coerceAtLeast(0)
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     BoxWithConstraints(
@@ -716,8 +778,10 @@ private fun FoxTabBar(selected: Tab, onSelect: (Tab) -> Unit) {
         ) {
             for (t in Tab.entries) {
                 val sel = t == selected
+                val blocked = locked && t != Tab.DEVICE && !sel
                 Column(
-                    Modifier.weight(1f).clickableNoRipple {
+                    Modifier.weight(1f).alpha(if (blocked) 0.35f else 1f).clickableNoRipple {
+                        if (blocked) return@clickableNoRipple
                         if (t != selected) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                         onSelect(t)
                     },

@@ -30,6 +30,18 @@ object CompanionCache {
     var connectedAtMs by mutableStateOf<Long?>(null)           // wall-clock ms when this connection came up — drives the live uptime tile
     internal var espDetect by mutableStateOf<EspDetect?>(null)  // DEVICE-page ESP32 identity (full tri-state), per connection; EspDetect is internal
     var espFwName by mutableStateOf<String?>(null)             // detected ESP32 firmware label: FoxFW / Marauder / Bruce / Unsupported
+    var primed by mutableStateOf(false)                        // first DEVINFO load finished for this connection: other tabs unlock
+    var gateDone by mutableStateOf(false)                      // FoxGate check (and any companion install) finished for this connection
+    var companionJustInstalled = false                         // the companion was (re)installed on this connection: its first run is slower
+    var reinstallTick by mutableStateOf(0)                     // bumped when a launch failed because the companion FAP is gone from the SD
+    var reinstallsThisLink = 0
+
+    suspend fun awaitDeviceDetail(minMs: Int = 6000) {
+        var waited = 0
+        while (deviceDetail == null && (waited < minMs || !gateDone) && waited < 120_000) {
+            kotlinx.coroutines.delay(150); waited += 150
+        }
+    }
 
     /** Connection dropped: drop per-connection reads. The protocol count stays (firmware is fixed). */
     fun onDisconnected() {
@@ -40,5 +52,11 @@ object CompanionCache {
         espDetect = null
         espFwName = null
         connectedAtMs = null
+        primed = false
+        gateDone = false
+        companionJustInstalled = false
+        reinstallsThisLink = 0
+        CompanionLink.onDisconnected()
+        Esp32Hub.onFlipperLinkLost()
     }
 }

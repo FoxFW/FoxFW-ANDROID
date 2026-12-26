@@ -81,7 +81,7 @@ private fun parseNonces(text: String): List<Nonce> {
 @Composable
 fun NfcMfkeyScreen(fle: FlipperBle, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val connected = fle.conn == Conn.CONNECTED
+    val connected = fle.conn == Conn.CONNECTED || UsbLink.usbConnected
 
     val nonces = remember { mutableStateListOf<Nonce>() }
     val results = remember { mutableStateListOf<RecoveredKey>() }

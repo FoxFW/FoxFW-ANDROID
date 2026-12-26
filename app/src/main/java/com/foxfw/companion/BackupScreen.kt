@@ -59,7 +59,7 @@ fun BackupScreen(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val ble = FoxApplication.instance.ble
-    val connected = ble.conn == Conn.CONNECTED
+    val connected = ble.conn == Conn.CONNECTED || UsbLink.usbConnected
 
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(if (connected) "Ready." else "Connect the Flipper (Device tab) first.") }

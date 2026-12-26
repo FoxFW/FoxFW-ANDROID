@@ -41,7 +41,7 @@ private const val PSA_SPACE = 33554432.0f // 2^25 candidates across both windows
 @Composable
 fun PsaScreen(onClose: () -> Unit) {
     val fle = FoxApplication.instance.ble
-    val connected = fle.conn == Conn.CONNECTED
+    val connected = fle.conn == Conn.CONNECTED || UsbLink.usbConnected
     val phase = PsaOffload.phase
     val tested = PsaOffload.tested
     val kps = PsaOffload.kps

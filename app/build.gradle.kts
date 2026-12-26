@@ -24,8 +24,8 @@ android {
         applicationId = "com.foxfw.companion"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "4.0"
+        versionCode = 6
+        versionName = "4.1"
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters += listOf("arm64-v8a") }
     }

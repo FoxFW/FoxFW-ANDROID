@@ -3,6 +3,7 @@ package com.foxfw.companion
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.OutputStream
@@ -45,8 +46,22 @@ object FoxSaver {
         }
     }
 
-    /** Short human label for the chosen folder, or the default. */
-    fun displayLabel(ctx: Context): String = treeRoot(ctx)?.name ?: "App folder (default)"
+    /** Path-style label for the chosen folder (/INT/... phone storage, /EXT/... SD card), or the default. */
+    fun displayLabel(ctx: Context): String {
+        val root = treeRoot(ctx) ?: return "App folder (default)"
+        val s = prefs(ctx).getString(KEY, null) ?: return root.name ?: "App folder (default)"
+        return runCatching {
+            val uri = Uri.parse(s)
+            if (uri.authority == "com.android.externalstorage.documents") {
+                val docId = DocumentsContract.getTreeDocumentId(uri)
+                val colon = docId.indexOf(':')
+                val vol = if (colon >= 0) docId.substring(0, colon) else docId
+                val path = if (colon in 0 until docId.length - 1) docId.substring(colon + 1) else ""
+                val prefix = if (vol.equals("primary", true) || vol.equals("home", true)) "/INT/" else "/EXT/"
+                if (path.isEmpty()) prefix else "$prefix$path"
+            } else root.name ?: "App folder (default)"
+        }.getOrNull() ?: (root.name ?: "App folder (default)")
+    }
 
     /** Writable DocumentFile tree root, or null if unset / permission lost (revoked in Android settings). */
     private fun treeRoot(ctx: Context): DocumentFile? {

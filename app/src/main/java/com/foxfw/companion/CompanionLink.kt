@@ -53,6 +53,8 @@ object CompanionLink {
         accessDenied = true
     }
 
+    fun onDisconnected() { accessDenied = false }
+
     val hasPending: Boolean get() = synchronized(lock) { queue.isNotEmpty() }
 
     /** Replay banked changes in order; stop at the first that still fails. Clears denial when empty. */

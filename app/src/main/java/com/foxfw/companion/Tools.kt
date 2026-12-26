@@ -332,7 +332,7 @@ private fun Hitag2OffloadScreen(fle: FlipperBle, onClose: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     fun loadSaved() {
-        if (fle.conn != Conn.CONNECTED) { loadStatus = "Connect the Flipper first."; return }
+        if (fle.conn != Conn.CONNECTED && !UsbLink.usbConnected) { loadStatus = "Connect the Flipper first."; return }
         loading = true; chosenUid = null; loaded = null; loadStatus = "Scanning the SD (/ext/subghz + subfolders)…"
         // clear a stale finished-crack result so a reload can't render a DONE card against new/empty traces
         if (!CrackState.running) { CrackState.done = false; CrackState.failed = false; CrackState.result = null }

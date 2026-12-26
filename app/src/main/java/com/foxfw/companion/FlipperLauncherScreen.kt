@@ -56,7 +56,7 @@ private val BUILTINS = listOf(
 fun FlipperLauncherScreen(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ble = FoxApplication.instance.ble
-    val connected = ble.conn == Conn.CONNECTED
+    val connected = ble.conn == Conn.CONNECTED || UsbLink.usbConnected
 
     val items = remember { mutableStateListOf<Launchable>() }
     var loading by remember { mutableStateOf(false) }

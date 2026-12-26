@@ -251,16 +251,21 @@ object FlipperRf {
      * build (fixes "FAP launched but wrote nothing" = an old FAP without SWEEP/continuous support).
      * Verifies by reading the size back. Returns a short status for the UI.
      */
-    suspend fun deployFap(bytes: ByteArray): String {
+    suspend fun deployFap(bytes: ByteArray, onProgress: ((Float) -> Unit)? = null): String {
         val l = FlipperTransport.active ?: return "no link"
         if (bytes.isEmpty()) return "bundled FAP missing"
         l.storageMkdir("/ext/apps")
-        l.storageMkdir("/ext/apps/Fox")
+        l.storageMkdir("/ext/apps/System")
         l.storageDelete(FAP) // remove the stale FAP first so the write starts clean
-        if (!l.storageWrite(FAP, bytes)) return "write failed"
-        val back = l.storageRead(FAP)
-        return if (back != null && back.size == bytes.size) "deployed ${bytes.size} B OK"
-        else "verify failed (${back?.size ?: 0}/${bytes.size} B)"
+        onProgress?.invoke(0f)
+        val ok = l.storageWrite(FAP, bytes) { done, total -> if (total > 0) onProgress?.invoke(done.toFloat() / total) }
+        if (!ok) return "write failed"
+        // Verify by the size in the folder listing: reading 150 KB back over BLE outlasts the read timeout.
+        val dir = FAP.substringBeforeLast('/')
+        val name = FAP.substringAfterLast('/')
+        val size = l.storageList(dir)?.firstOrNull { !it.isDir && it.name == name }?.size
+        return if (size == bytes.size.toLong()) "deployed ${bytes.size} B OK"
+        else "verify failed (${size ?: 0}/${bytes.size} B)"
     }
 
     /** True once the FAP has exited (io_status present) — i.e. an old/one-shot FAP, not a resident sweeper. */

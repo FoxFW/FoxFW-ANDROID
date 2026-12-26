@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.UUID
+import kotlinx.coroutines.launch
 
 /** One received offload job: a UID and its same-UID frames, sent by the Flipper. */
 class Offload(val uid: Long, val btn: IntArray, val ctrl: IntArray, val hop: LongArray)
@@ -469,7 +470,10 @@ class FlipperBle(private val app: Context) : FlipperLink {
         if (rpcBuf.size > 16384) rpcBuf = ByteArray(0)
     }
 
+    private val usbLink: FlipperUsb? get() = (FlipperTransport.usb as? FlipperUsb)?.takeIf { it.connected }
+
     fun startScreenStream() {
+        usbLink?.let { it.startScreenStream(); return }
         if (conn != Conn.CONNECTED) return
         ScreenState.streaming = true
         enqueueRpc(Proto.startScreenStream())
@@ -477,6 +481,7 @@ class FlipperBle(private val app: Context) : FlipperLink {
 
     fun stopScreenStream() {
         ScreenState.streaming = false
+        usbLink?.stopScreenStream()
         if (conn != Conn.CONNECTED) return
         enqueueRpc(Proto.stopScreenStream())
     }
@@ -493,6 +498,19 @@ class FlipperBle(private val app: Context) : FlipperLink {
             if (!rpcPumping) { rpcPumping = true; pumpRpc() }
         }
     }
+
+    /** Queue a multi-frame command in one go, so no other command can land between its frames
+     *  (the Flipper aborts a has_next chain that another command interrupts). */
+    private fun enqueueRpcBatch(frames: List<ByteArray>) {
+        main.post {
+            for (f in frames) rpcTxQueue.addLast(f)
+            if (!rpcPumping) { rpcPumping = true; pumpRpc() }
+        }
+    }
+
+    /** Frames of the write being tracked for progress, and how many of them have gone out. */
+    @Volatile private var trackedFrames: MutableSet<ByteArray>? = null
+    private val trackedSent = java.util.concurrent.atomic.AtomicInteger(0)
     /** Flipper reported its free RX buffer (big-endian uint32). Refill credit and resume sending. */
     private fun onFlowCredit(data: ByteArray) {
         if (data.size < 4) return
@@ -526,6 +544,7 @@ class FlipperBle(private val app: Context) : FlipperLink {
         val ok = writeRpc(b)
         if (ok) {
             rpcTxQueue.removeFirstOrNull(); rpcCredit -= b.size; rpcFailStreak = 0
+            if (trackedFrames?.contains(b) == true) trackedSent.incrementAndGet()
         } else if (++rpcFailStreak > 40) {
             // A single packet that keeps failing (persistent BUSY / lost link) would pump forever;
             // after ~1.2s of retries drop it and move on so the queue can't wedge.
@@ -547,19 +566,20 @@ class FlipperBle(private val app: Context) : FlipperLink {
     }
 
     /** A remote button tap: press -> short -> release, like a real physical press. */
-    fun sendInputTap(key: Int) { if (conn == Conn.CONNECTED) enqueueKey(key, long = false) }
+    fun sendInputTap(key: Int) { usbLink?.let { it.sendKey(key, false); return }; if (conn == Conn.CONNECTED) enqueueKey(key, long = false) }
 
     /** A remote button long-press: press -> long -> release. */
-    fun sendInputLong(key: Int) { if (conn == Conn.CONNECTED) enqueueKey(key, long = true) }
+    fun sendInputLong(key: Int) { usbLink?.let { it.sendKey(key, true); return }; if (conn == Conn.CONNECTED) enqueueKey(key, long = true) }
 
     /** Drive the Flipper on-screen keyboard: an ordered path of (key, long) presses. */
     fun sendKeys(keys: List<FlipperKeyboard.Press>) {
+        usbLink?.let { u -> for (p in keys) u.sendKey(p.key, p.long); return }
         if (conn != Conn.CONNECTED) return
         for (p in keys) enqueueKey(p.key, p.long)
     }
 
     /** Backspace on a text_input must be a LONG Back (a short Back exits the scene). */
-    fun sendBackspace() { if (conn == Conn.CONNECTED) enqueueKey(Proto.KEY_BACK, long = true) }
+    fun sendBackspace() { usbLink?.let { it.sendKey(Proto.KEY_BACK, true); return }; if (conn == Conn.CONNECTED) enqueueKey(Proto.KEY_BACK, long = true) }
 
     /** Returns true if the write was accepted by the stack; false (e.g. BUSY) means retry it. */
     private fun writeRpc(b: ByteArray): Boolean {
@@ -616,32 +636,36 @@ class FlipperBle(private val app: Context) : FlipperLink {
 
     /** Launch a Flipper app (or a .fap by path) with args, over RPC. */
     override suspend fun appStart(name: String, args: String): Boolean =
-        rpcCall(12000) { id -> Proto.appStart(id, name, args) }?.status == 0
+        usbLink?.appStart(name, args) ?: (rpcCall(12000) { id -> Proto.appStart(id, name, args) }?.status == 0)
 
     /** Back out up to 4 menu/app levels to the desktop so the loader is free for appStart. */
     override suspend fun returnToDesktop() {
+        usbLink?.let { it.returnToDesktop(); return }
         if (conn != Conn.CONNECTED) return
         repeat(4) { sendInputTap(Proto.KEY_BACK); kotlinx.coroutines.delay(130) }
         kotlinx.coroutines.delay(250) // let the queued input drain + the UI settle
     }
 
-    override suspend fun storageMkdir(path: String): Boolean = rpcCall(10000) { id -> Proto.mkdirRequest(id, path) }?.status == 0
+    override suspend fun storageMkdir(path: String): Boolean =
+        usbLink?.storageMkdir(path) ?: (rpcCall(10000) { id -> Proto.mkdirRequest(id, path) }?.status == 0)
     override suspend fun storageDelete(path: String, recursive: Boolean): Boolean =
-        rpcCall(10000) { id -> Proto.deleteRequest(id, path, recursive) } != null
+        usbLink?.storageDelete(path, recursive) ?: (rpcCall(10000) { id -> Proto.deleteRequest(id, path, recursive) } != null)
     override suspend fun storageRename(oldPath: String, newPath: String): Boolean =
-        rpcCall(10000) { id -> Proto.renameRequest(id, oldPath, newPath) }?.status == 0
+        usbLink?.storageRename(oldPath, newPath) ?: (rpcCall(10000) { id -> Proto.renameRequest(id, oldPath, newPath) }?.status == 0)
     override suspend fun storageBackupCreate(archivePath: String): Boolean =
-        rpcCall(60000) { id -> Proto.backupCreateRequest(id, archivePath) }?.status == 0
+        usbLink?.storageBackupCreate(archivePath) ?: (rpcCall(60000) { id -> Proto.backupCreateRequest(id, archivePath) }?.status == 0)
     override suspend fun storageBackupRestore(archivePath: String): Boolean =
-        rpcCall(60000) { id -> Proto.backupRestoreRequest(id, archivePath) }?.status == 0
+        usbLink?.storageBackupRestore(archivePath) ?: (rpcCall(60000) { id -> Proto.backupRestoreRequest(id, archivePath) }?.status == 0)
     override suspend fun systemUpdate(manifestPath: String): Int {
+        usbLink?.let { return it.systemUpdate(manifestPath) }
         val r = rpcCall(30000) { id -> Proto.updateRequest(id, manifestPath) } ?: return -1
         return r.contentBytes?.takeIf { r.contentField == 46 }?.let { Proto.parseUpdateCode(it) }
             ?: if (r.status == 0) 0 else 10
     }
-    override suspend fun systemReboot(mode: Int) { reboot(mode) }
+    override suspend fun systemReboot(mode: Int) { usbLink?.let { it.systemReboot(mode); return }; reboot(mode) }
 
     override suspend fun storageWrite(path: String, data: ByteArray, onProgress: ((Long, Long) -> Unit)?): Boolean {
+        usbLink?.let { return it.storageWrite(path, data, onProgress) }
         val id = Proto.allocId()
         val done = kotlinx.coroutines.CompletableDeferred<Proto.RpcResp>()
         pendingRpc[id] = { r -> if (!r.hasNext) { pendingRpc.remove(id); done.complete(r) } }
@@ -649,23 +673,43 @@ class FlipperBle(private val app: Context) : FlipperLink {
             // Each Write frame = chunk + path + protobuf framing (~55 B) and must fit one GATT write
             // (ATT_MTU 247 → ~244 usable); 448 overflowed → big files (e.g. a 12 KB FAP) failed. 128 is safe.
             var off = 0; val chunk = 128
-            if (data.isEmpty()) enqueueRpc(Proto.writeRequest(id, path, ByteArray(0), false))
+            val frames = ArrayList<ByteArray>()
+            if (data.isEmpty()) frames.add(Proto.writeRequest(id, path, ByteArray(0), false))
             while (off < data.size) {
                 val end = minOf(off + chunk, data.size)
-                enqueueRpc(Proto.writeRequest(id, path, data.copyOfRange(off, end), end < data.size))
+                frames.add(Proto.writeRequest(id, path, data.copyOfRange(off, end), end < data.size))
                 off = end
-                onProgress?.invoke(off.toLong(), data.size.toLong())
             }
+            val tracked = onProgress != null
+            if (tracked) {
+                trackedFrames = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ByteArray, Boolean>())
+                    .also { it.addAll(frames) }
+                trackedSent.set(0)
+            }
+            enqueueRpcBatch(frames)
+            val ticker = if (tracked) kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                while (true) {
+                    val sent = trackedSent.get().coerceAtMost(frames.size)
+                    onProgress?.invoke((data.size.toLong() * sent) / frames.size, data.size.toLong())
+                    if (sent >= frames.size) break
+                    kotlinx.coroutines.delay(200)
+                }
+            } else null
             // Scale the ceiling with size: ~128-B frames paced 14–30 ms + periodic flow-control
             // pauses ≈ a few KB/s, so a fixed 30 s silently failed big writes. Completes early on
             // the real response; this is only an upper bound (capped so a stall can't hang forever).
             val timeoutMs = (30000L + (data.size.toLong() / 1024L) * 2000L).coerceAtMost(300000L)
             val r = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { done.await() }
+            ticker?.cancel()
             r != null && r.status == 0
-        } finally { pendingRpc.remove(id) }
+        } finally {
+            pendingRpc.remove(id)
+            if (onProgress != null) trackedFrames = null
+        }
     }
 
     override suspend fun storageRead(path: String): ByteArray? {
+        usbLink?.let { return it.storageRead(path) }
         val id = Proto.allocId()
         val buf = java.io.ByteArrayOutputStream()
         val done = kotlinx.coroutines.CompletableDeferred<Proto.RpcResp>()
@@ -699,11 +743,16 @@ class FlipperBle(private val app: Context) : FlipperLink {
     }
 
     // ---- stat (existence check) ----
-    override suspend fun storageStat(path: String): Boolean = rpcCall(8000) { id -> Proto.statRequest(id, path) }?.status == 0
+    override suspend fun storageStat(path: String): Boolean =
+        usbLink?.storageStat(path) ?: (rpcCall(8000) { id -> Proto.statRequest(id, path) }?.status == 0)
 
     /** List a directory on the Flipper SD. Null = error (bad path / disconnected); empty list = empty dir.
      *  Dirs sorted first, then files, both A→Z. */
     override suspend fun storageList(path: String): List<Proto.FileEntry>? {
+        usbLink?.let { u ->
+            return u.storageList(path)
+                ?.sortedWith(compareByDescending<Proto.FileEntry> { it.isDir }.thenBy { it.name.lowercase() })
+        }
         val rs = rpcCallStream(15000) { id -> Proto.listRequest(id, path) } ?: return null
         if (rs.isNotEmpty() && rs.last().status != 0) return null
         return rs.flatMap { it.files ?: emptyList() }
@@ -715,9 +764,16 @@ class FlipperBle(private val app: Context) : FlipperLink {
         val rs = rpcCallStream(12000, build) ?: return null
         return rs.mapNotNull { r -> r.contentBytes?.takeIf { r.contentField == field }?.let { Proto.parseKeyValue(it) } }
     }
-    override suspend fun deviceInfo(): List<Pair<String, String>>? = kvInfo(33) { id -> Proto.deviceInfoRequest(id) }
-    override suspend fun powerInfo(): List<Pair<String, String>>? = kvInfo(45) { id -> Proto.powerInfoRequest(id) }
+    override suspend fun deviceInfo(): List<Pair<String, String>>? {
+        usbLink?.let { return it.deviceInfo() }
+        return kvInfo(33) { id -> Proto.deviceInfoRequest(id) }
+    }
+    override suspend fun powerInfo(): List<Pair<String, String>>? {
+        usbLink?.let { return it.powerInfo() }
+        return kvInfo(45) { id -> Proto.powerInfoRequest(id) }
+    }
     override suspend fun getDateTime(): Proto.DateTime? {
+        usbLink?.let { return it.getDateTime() }
         val r = rpcCall(10000) { id -> Proto.getDateTimeRequest(id) } ?: return null
         return r.contentBytes?.takeIf { r.contentField == 36 }?.let { Proto.parseDateTime(it) }
     }
